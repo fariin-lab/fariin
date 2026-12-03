@@ -104,11 +104,108 @@ struct NewsPost: Codable, Hashable, Identifiable {
     /// Review fix: how many pictures the whole album holds (the server keeps at most 2 in
     /// `media`, an album may hold 10), for the "+N" on the last tile. nil = `media.count`.
     var mediaCount: Int? = nil
+    /// The channel post this one quotes (owner 2026-12-03: a quote post showed only its comment).
+    /// From the wire's `q`, or for Added from the message's own `quote` copy. nil = not a quote, or
+    /// an older row / server. Optional with a default, so older disk copies still decode.
+    var quote: NewsQuote? = nil
+    /// Where a forwarded post first appeared (wire `fwc` / `fwm`, or the message's `fwd`), so
+    /// "Forwarded from X" opens it. nil = the line is not a door (older rows, a person's forward).
+    var forwardRef: NewsPostRef? = nil
+    /// The post replies to another post: the replied post's words, at most 120 characters (wire
+    /// `rp.x`, or the message's `replyTo`). nil = not a reply. Drawn as the chat's reply strip.
+    var replyText: String? = nil
 
     /// The album's full size: never less than the media we hold.
     var totalMedia: Int { max(media.count, mediaCount ?? 0) }
 
     var pk: String { pos.pk }
+}
+
+/// A channel post by id (a forward's source).
+struct NewsPostRef: Codable, Hashable {
+    let cid: String
+    let mid: String
+
+    /// nil unless both ids fit a pk (no "!" or "/", 1...128 characters).
+    init?(cid: String, mid: String) {
+        func ok(_ s: String) -> Bool { !s.isEmpty && s.count <= 128 && !s.contains("!") && !s.contains("/") }
+        guard ok(cid), ok(mid) else { return nil }
+        self.cid = cid
+        self.mid = mid
+    }
+}
+
+/// A quoted channel post as a News row shows it (owner 2026-12-03): the source channel's name,
+/// @name, photo and seal, up to 300 characters of its words, and its first picture. Drawn with the
+/// chat's own quote card (`NewsQuoteParts`).
+struct NewsQuote: Codable, Hashable {
+    let cid: String
+    let mid: String
+    let title: String
+    let username: String?
+    /// The channel's photo: an https link or a channel's R2 file (`QuoteCard.isMediaRef`).
+    let photo: String?
+    let text: String
+    /// The post's first picture (same forms as `photo`).
+    let image: String?
+    /// Only the server's word: a copy a message carries never wears the seal (F-40).
+    let verified: Bool
+
+    static let textMax = 300
+
+    /// nil when the ids are unusable. Pictures that are not https or a channel's R2 file are dropped.
+    init?(cid: String, mid: String, title: String, username: String?, photo: String?, text: String,
+          image: String?, verified: Bool) {
+        guard let ref = NewsPostRef(cid: cid, mid: mid) else { return nil }
+        func pic(_ s: String?) -> String? {
+            guard let s, !s.isEmpty, s.count <= 2048 else { return nil }
+            return s.hasPrefix("https://") || QuoteCard.isMediaRef(s) ? s : nil
+        }
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.cid = ref.cid
+        self.mid = ref.mid
+        self.title = String((t.isEmpty ? "Channel" : t).prefix(256))
+        self.username = username.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+        self.photo = pic(photo)
+        self.text = text.count > Self.textMax ? String(text.prefix(Self.textMax)) : text
+        self.image = pic(image)
+        self.verified = verified
+    }
+
+    /// The chat's card model for it, so the card's words are the chat's (a poll's marker reads
+    /// "Poll: ...", an article "Article: ...", any other feature marker "Post").
+    var card: QuoteCard {
+        var c = QuoteCard(state: .ok)
+        c.cid = cid
+        c.mid = mid
+        c.title = title
+        c.username = username ?? ""
+        c.photoUrl = photo ?? ""
+        c.text = text
+        c.image = image ?? ""
+        c.kind = image != nil ? "photo" : "text"
+        c.verified = verified
+        return c
+    }
+}
+
+/// A reply's words as a strip shows them: one line, markers named, at most 120 characters. nil
+/// for nothing left to show.
+enum NewsReplyText {
+    static let limit = 120
+
+    static func clean(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var s = raw
+        if let poll = PollCard.parse(s) {
+            s = "Poll: " + poll.question
+        } else if s.range(of: Message.featureMarkerPattern, options: .regularExpression) != nil {
+            s = "Post"
+        }
+        s = s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        return s.count > limit ? String(s.prefix(limit)) : s
+    }
 }
 
 /// A post's most picked reaction (stage 2 views line). `emoji` is always a plain emoji the views

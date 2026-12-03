@@ -387,6 +387,11 @@ struct NewsToast: Identifiable, Equatable {
               var full = NewsPostBuilder.build(cid: post.channel.cid, mid: post.pos.mid, data: data,
                                                channel: post.channel, nowMs: NewsTime.nowMs()) else { return nil }
         full.rec = post.rec
+        // The server's quote, forward source and reply win over the message's own copies (its quote
+        // is checked per reader and carries the seal).
+        full.quote = post.quote ?? full.quote
+        full.forwardRef = post.forwardRef ?? full.forwardRef
+        full.replyText = post.replyText ?? full.replyText
         if fullCache.count >= 200 { fullCache.removeAll() }
         fullCache[post.pk] = full
         return full

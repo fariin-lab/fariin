@@ -241,17 +241,42 @@ enum NewsPostBuilder {
         } else if type == .text {
             summary = ""
         }
-        let forwardedFrom: String? = {
+        let forwardSource: ForwardSource? = {
             guard NewsPostFilter.flag(d["forwarded"]), let f = d["fwd"] as? [String: Any] else { return nil }
-            return ForwardSource(map: f)?.title
+            return ForwardSource(map: f)
         }()
+        let forwardedFrom = forwardSource?.title
         let edited = NewsPostFilter.flag(d["edited"]) || NewsTime.ms(d["editedAt"]) != nil
-        return NewsPost(id: "post-\(cid)-\(mid)", pos: pos,
-                        postSeq: SafeNum.count(d["postSeq"]) ?? 0, channel: channel, type: type, text: text,
-                        truncated: truncated, links: links, summary: summary, media: media, card: card,
-                        forwardedFrom: forwardedFrom, views: SafeNum.count(d["views"]) ?? 0, edited: edited, rec: nil,
-                        topReaction: topReaction(d["reactionCounts"]),
-                        reactionCounts: reactionCounts(d["reactionCounts"]))
+        var post = NewsPost(id: "post-\(cid)-\(mid)", pos: pos,
+                            postSeq: SafeNum.count(d["postSeq"]) ?? 0, channel: channel, type: type, text: text,
+                            truncated: truncated, links: links, summary: summary, media: media, card: card,
+                            forwardedFrom: forwardedFrom, views: SafeNum.count(d["views"]) ?? 0, edited: edited, rec: nil,
+                            topReaction: topReaction(d["reactionCounts"]),
+                            reactionCounts: reactionCounts(d["reactionCounts"]))
+        // Quote, forward source and reply (2026-12-03), from the message itself, the way the chat
+        // reads them. A forward opens only a channel's post (a group's may not be mine to open).
+        post.quote = quote(d["quote"])
+        if let f = forwardSource, f.isChannel { post.forwardRef = NewsPostRef(cid: f.cid, mid: f.mid) }
+        post.replyText = reply(d["replyTo"])
+        return post
+    }
+
+    /// The quote copy a message carries (`QuoteCard(embedded:)`, the chat's own reader). Never
+    /// sealed: the copy is the sender's word. Text hidden when the sender sent it media only.
+    static func quote(_ raw: Any?) -> NewsQuote? {
+        guard let qd = raw as? [String: Any], let c = QuoteCard(embedded: qd) else { return nil }
+        let mediaOnly = qd["mediaOnly"] as? Bool == true
+        return NewsQuote(cid: c.cid, mid: c.mid, title: c.title, username: c.username,
+                         photo: c.photoUrl, text: mediaOnly ? "" : c.text,
+                         image: c.image.isEmpty ? c.images?.first : c.image, verified: false)
+    }
+
+    /// A reply's words from the message's `replyTo` (plain in a channel; a sealed snippet or a
+    /// story reply shows nothing).
+    static func reply(_ raw: Any?) -> String? {
+        guard let r = raw as? [String: Any], r["isStatus"] as? Bool != true,
+              let t = r["text"] as? String, !NewsPostFilter.isSealedText(t) else { return nil }
+        return NewsReplyText.clean(t)
     }
 
     /// Stage 2 views line: the post's `reactionCounts` (counts only, as the server keeps them on

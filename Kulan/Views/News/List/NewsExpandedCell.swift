@@ -30,6 +30,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private var items: [NewsGalleryItemView] = []
     private let card = NewsCardView()
     private let separator = UIView()
+    /// The quoted post's card under the text and the reply box above it (2026-12-03).
+    private let quoteCard = NewsQuoteCardView()
+    private let replyStrip = NewsQuoteStripView()
+    private var quoteSpoken = ""
+    private var replySpoken = ""
 
     private(set) var post: NewsPost?
     private(set) var shape = NewsExpandedLayout()
@@ -45,6 +50,12 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     /// (media index, the item's view)
     var onMedia: ((Int, UIView) -> Void)?
     var onCard: (() -> Void)?
+    /// The quoted post's card was tapped.
+    var onQuote: (() -> Void)?
+    /// "Forwarded from X" was tapped; nil = the line is no door (no source known).
+    var onForward: (() -> Void)? {
+        didSet { forwardLabel.isUserInteractionEnabled = onForward != nil }
+    }
     /// A tap on plain text: the same as a row tap.
     var onRowTap: (() -> Void)?
     /// The gallery moved (the floating avatar follows it).
@@ -106,7 +117,15 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         forwardLabel.textColor = .secondaryLabel
         forwardLabel.numberOfLines = 1
         forwardLabel.lineBreakMode = .byTruncatingTail
+        forwardLabel.isUserInteractionEnabled = false
+        forwardLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(forwardTapped)))
         root.addSubview(forwardLabel)
+
+        replyStrip.isHidden = true
+        root.addSubview(replyStrip)
+        quoteCard.isHidden = true
+        quoteCard.onTap = { [weak self] in self?.onQuote?() }
+        root.addSubview(quoteCard)
 
         textLabel.numberOfLines = 0
         // Show more: the label takes its full height at once and the row's clip reveals it
@@ -155,6 +174,9 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         onLink = nil
         onMedia = nil
         onCard = nil
+        onQuote = nil
+        onForward = nil
+        quoteCard.reset()
         onRowTap = nil
         onGalleryScroll = nil
         accessibilityCustomActions = nil
@@ -207,8 +229,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     /// `shape` and `text` come from the controller's measurement. `text` is the body (links coloured)
     /// or, for a post with nothing else to show, its summary.
     /// `unread`: Added only, newer than where the reader stopped (spoken; the dot is Compact's).
+    /// `quote` / `reply`: the quoted post's card and the reply box the controller measured (nil for none).
     func configure(post: NewsPost, shape: NewsExpandedLayout, text: NSAttributedString?, nowMs: Int64,
-                   unread: Bool, separatorFull: Bool, protected: Bool) {
+                   unread: Bool, separatorFull: Bool, protected: Bool, quote: LinkPreviewPlan? = nil,
+                   reply: NewsStripPlan? = nil) {
         let samePost = self.post?.id == post.id
         self.post = post
         self.shape = shape
@@ -242,6 +266,23 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         showMoreHit.isHidden = showMoreLabel.isHidden
 
         configureGallery(post, samePost: samePost)
+
+        if let q = post.quote, let plan = quote, shape.quote != nil {
+            quoteCard.configure(q, plan: plan)
+            quoteCard.isHidden = false
+            quoteSpoken = NewsQuoteParts.spoken(q)
+        } else {
+            quoteCard.isHidden = true
+            quoteSpoken = ""
+        }
+        if let r = reply, shape.reply != nil {
+            replyStrip.configure(r)
+            replyStrip.isHidden = false
+            replySpoken = "Reply to " + r.chrome.snippet
+        } else {
+            replyStrip.isHidden = true
+            replySpoken = ""
+        }
 
         if let c = post.card, shape.card != nil {
             card.configure(c, cid: post.channel.cid, mid: post.pos.mid)
@@ -354,6 +395,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
     @objc private func showMoreTapped() { onShowMore?() }
 
+    @objc private func forwardTapped() {
+        if let onForward { onForward() } else { onRowTap?() }
+    }
+
     /// A link opens; any other text of a cut post shows the rest (ANIMATIONS 13.1), of a whole one is a
     /// row tap (mentions, hashtags and code do nothing of their own).
     @objc private func textTapped(_ g: UITapGestureRecognizer) {
@@ -413,8 +458,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         accessibilityLabel = "\(post.channel.title), \(ageText)"
         var parts: [String] = []
         if let f = post.forwardedFrom, !f.isEmpty { parts.append("Forwarded from " + f) }
+        if !replySpoken.isEmpty { parts.append(replySpoken) }
         let body = spokenText.isEmpty ? post.summary : spokenText
         if !body.isEmpty { parts.append(body) }
+        if !quoteSpoken.isEmpty { parts.append(quoteSpoken) }
         if let c = post.card {
             let w = NewsCardView.words(c)
             parts.append(w.title + ", " + w.subtitle)
@@ -463,6 +510,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             gallery.frame = CGRect(x: 0, y: g.minY, width: w, height: g.height)
         }
         if let c = shape.card { card.frame = c }
+        if let r = shape.reply { replyStrip.frame = r }
+        if let q = shape.quote { quoteCard.frame = q }
 
         let hair = 1 / max(1, traitCollection.displayScale)
         let sx: CGFloat = separatorFull ? NewsRowMetrics.side : m.column

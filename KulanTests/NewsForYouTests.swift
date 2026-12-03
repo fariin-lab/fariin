@@ -185,6 +185,35 @@ final class NewsForYouTests: XCTestCase {
         XCTAssertEqual(p.rec, NewsRec(recId: "rec9", rank: 4))
     }
 
+    /// 2026-12-03: the quote, forward source and reply fields; a row without them is unchanged.
+    func testWirePostQuoteForwardReply() {
+        let raw: [String: Any] = [
+            "cid": "c1", "mid": "m1", "t": 5, "text": "My take", "fw": "Origin", "fwc": "src", "fwm": "p9",
+            "q": ["cid": "qc", "mid": "qm", "t": "Quoted", "u": "qname", "ph": "https://x/p.jpg",
+                  "x": "Their words", "img": "http://not-https/i.jpg", "v": true] as [String: Any],
+            "rp": ["x": "first line\nsecond"] as [String: Any],
+        ]
+        guard let p = NewsWire.post(raw, recId: nil, rank: nil) else { return XCTFail("not parsed") }
+        XCTAssertEqual(p.quote?.cid, "qc")
+        XCTAssertEqual(p.quote?.mid, "qm")
+        XCTAssertEqual(p.quote?.title, "Quoted")
+        XCTAssertEqual(p.quote?.photo, "https://x/p.jpg")
+        XCTAssertNil(p.quote?.image, "only https or a channel's R2 file")
+        XCTAssertEqual(p.quote?.verified, true)
+        XCTAssertEqual(p.forwardRef, NewsPostRef(cid: "src", mid: "p9"))
+        XCTAssertEqual(p.replyText, "first line second")
+
+        let old = NewsWire.post(["cid": "c1", "mid": "m1", "t": 5, "text": "Plain"] as [String: Any], recId: nil, rank: nil)
+        XCTAssertNil(old?.quote)
+        XCTAssertNil(old?.forwardRef)
+        XCTAssertNil(old?.replyText)
+        // A source without the "Forwarded from" title is no door; a quote without ids is none.
+        let bad = NewsWire.post(["cid": "c1", "mid": "m1", "t": 5, "fwc": "s", "fwm": "p",
+                                 "q": ["t": "No ids"] as [String: Any]] as [String: Any], recId: nil, rank: nil)
+        XCTAssertNil(bad?.forwardRef)
+        XCTAssertNil(bad?.quote)
+    }
+
     func testWirePostRefusesBadIds() {
         XCTAssertNil(NewsWire.post(["cid": "a!b", "mid": "m", "t": 1] as [String: Any], recId: nil, rank: nil))
         XCTAssertNil(NewsWire.post(["cid": "a", "mid": "m"], recId: nil, rank: nil), "no time")

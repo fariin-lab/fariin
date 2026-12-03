@@ -456,6 +456,25 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertFalse(ten.isCut)
     }
 
+    /// 2026-12-03: the reply box above the text, the quote card under it, 6 pt apart; no overlap.
+    func testExpandedReplyAndQuote() {
+        let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false, expanded: false,
+                                           pitch: 22, media: [], hasCard: false, reply: 44, quote: 100)
+        XCTAssertEqual(l.reply, CGRect(x: 54, y: 27, width: 323, height: 44))
+        XCTAssertEqual(l.text, CGRect(x: 54, y: 77, width: 323, height: 22))
+        XCTAssertEqual(l.quote, CGRect(x: 54, y: 105, width: 323, height: 100))
+        XCTAssertEqual(l.height, 213)
+        // A quote with no words of its own: the card where the text would be.
+        let bare = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false, expanded: false,
+                                              pitch: 22, media: [], hasCard: false, quote: 100)
+        XCTAssertEqual(bare.quote?.minY, 27)
+        XCTAssertNil(bare.reply)
+        // Compact: the box 6 pt under the text, the views line under the box.
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 1, hasThumb: false, quote: 40), 126)
+        XCTAssertEqual(NewsRowMetrics.quoteFrame(width: 393, hasThumb: false, lines: 1, quote: 40).minY, 57)
+        XCTAssertEqual(NewsRowMetrics.viewsFrame(width: 393, hasThumb: false, lines: 1, quote: 40).minY, 101)
+    }
+
     func testExpandedForwardedLineMovesTheText() {
         let l = NewsExpandedMetrics.layout(width: 393, forwarded: true, textLines: 1, summary: false, expanded: false,
                                            pitch: 22, media: [], hasCard: false)
