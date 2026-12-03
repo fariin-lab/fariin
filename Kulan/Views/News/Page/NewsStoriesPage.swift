@@ -285,7 +285,7 @@ struct NewsTopContent: View {
                            onProfile: actions.onProfile,
                            onOpenUploading: actions.onOpenUploading,
                            onPostedStories: actions.onPostedStories,
-                           cornerOverlaps: true,
+                           fourAcross: true,
                            onOpenInOrder: actions.onOpen)
             }
             Color.clear.frame(height: 8)

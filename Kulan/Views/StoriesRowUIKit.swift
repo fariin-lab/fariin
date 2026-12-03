@@ -113,29 +113,23 @@ import StoryUI
         vPad * 2 + cardH(cardW: cardW(rowWidth: rowWidth)) + labelGap + labelH
     }
 
-    /// NEWS PAGE ONLY (owner-only branch, newsfeed SPEC 8.1, DECISIONS "overlap"): the corner circle
-    /// sits ON the card's bottom edge, its centre on the edge, so half of it hangs below the picture.
-    /// The name moves down by this much to clear it: the 16 pt half circle plus 4 pt of air.
-    /// Everyone else keeps the inside position (8 pt in, 8 pt up) and the old height.
-    static let overlapExtra: CGFloat = 20
-    static func rowH(rowWidth: CGFloat, cornerOverlaps: Bool) -> CGFloat {
-        guard cornerOverlaps else { return rowH(rowWidth: rowWidth) }
-        return vPad * 2 + cardH(cardW: cardW(rowWidth: rowWidth, cornerOverlaps: true)) + labelGap + labelH
-            + overlapExtra
+    /// ⛔ NO "CORNER OVERLAP" ON ANY PAGE — owner 2026-12-03, angry: "circle profile avatar put
+    /// INSIDE the card, not outside ... exactly like the list story top card". The News page used to
+    /// hang the circle half below the card (cd8ed5951 / 0137acc7a, `cornerOverlaps`); that is gone.
+    /// Every strip draws the card exactly as the chat list does: circle 8 pt in, 8 pt up, inside the
+    /// picture, name right under the card. The News page differs ONLY in width (`fourAcross`).
+    static func rowH(rowWidth: CGFloat, fourAcross: Bool) -> CGFloat {
+        vPad * 2 + cardH(cardW: cardW(rowWidth: rowWidth, fourAcross: fourAcross)) + labelGap + labelH
     }
 
     /// ⛔ NEWS PAGE: FOUR WHOLE CARDS ACROSS — owner 2026-12-03, "use my design, make 4, you already
     /// have that code" / "use the one before". The one before is this row's own June 2026 layout
     /// (commit dd6d13645, "exactly 4 full cards across screen width"): four cards, three gaps and a
-    /// margin at each end, no half card. Only where `cornerOverlaps` is on (the News page); the chat
+    /// margin at each end, no half card. Only where `fourAcross` is on (the News page); the chat
     /// list's strip and the Stories grid keep three and a half.
-    static func cardW(rowWidth: CGFloat, cornerOverlaps: Bool) -> CGFloat {
-        guard cornerOverlaps else { return cardW(rowWidth: rowWidth) }
+    static func cardW(rowWidth: CGFloat, fourAcross: Bool) -> CGFloat {
+        guard fourAcross else { return cardW(rowWidth: rowWidth) }
         return (min(rowWidth, maxRowWidth) - hPad * 2 - spacing * 3) / 4
-    }
-    /// Where the corner circle's top goes on a card `h` tall.
-    static func cornerY(cardH h: CGFloat, overlaps: Bool) -> CGFloat {
-        overlaps ? h - StoryCornerCircle.avatar / 2 : h - 8 - StoryCornerCircle.avatar
     }
 }
 
@@ -1005,9 +999,6 @@ final class StoryCardUIView: UIControl {
     /// The width the row gave this card (`StoryRowMetrics.cardW(rowWidth:)`); before it has one,
     /// the window-based answer.
     private var cardWidth: CGFloat { bounds.width > 0 ? bounds.width : StoryRowMetrics.cardW }
-    /// News page only: the circle sits on the bottom edge and the name moves down (see
-    /// `StoryRowMetrics.overlapExtra`). False everywhere else.
-    var cornerOverlaps = false { didSet { if cornerOverlaps != oldValue { setNeedsLayout() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1268,8 +1259,8 @@ final class StoryCardUIView: UIControl {
             }
         }
 
-        // `.padding(8)` on a bottom-leading circle (on the bottom edge on the News page).
-        corner.frame = CGRect(x: 8, y: StoryRowMetrics.cornerY(cardH: h, overlaps: cornerOverlaps),
+        // `.padding(8)` on a bottom-leading circle.
+        corner.frame = CGRect(x: 8, y: h - 8 - StoryCornerCircle.avatar,
                               width: StoryCornerCircle.avatar, height: StoryCornerCircle.avatar)
         if let smallBadge, !smallBadge.isHidden {
             // ⚠️ BOTTOMS FLUSH, AND HALF THE BADGE OUTSIDE THE CIRCLE — his 2026-08-12 screenshots,
@@ -1290,23 +1281,10 @@ final class StoryCardUIView: UIControl {
                                       width: s, height: s)
         }
 
-        nameLabel.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGap
-                                    + (cornerOverlaps ? StoryRowMetrics.overlapExtra : 0),
+        nameLabel.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGap,
                                  width: w, height: StoryRowMetrics.labelH)
         didLayoutOnce = true
         publishRect()
-    }
-
-    /// NEWS PAGE ONLY: with the circle on the bottom edge, the lower half of the "+" badge hangs below
-    /// `heroBox`, and UIKit never asks a subview about a point outside its parent. So the card asks the
-    /// badge itself first. Off the News page (`cornerOverlaps` false) this is exactly `super`.
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if cornerOverlaps, !isHidden, alpha > 0.01, isUserInteractionEnabled,
-           let b = smallBadge, !b.isHidden, b.isUserInteractionEnabled,
-           b.point(inside: b.convert(point, from: self), with: event) {
-            return b
-        }
-        return super.hitTest(point, with: event)
     }
 
     override func didMoveToWindow() {
@@ -1377,9 +1355,6 @@ final class StoryUploadingCardUIView: UIView {
     private let spinHost = UIView()
     private let label = UILabel()
     private var onTap: (() -> Void)?
-    /// Same as `StoryCardUIView.cornerOverlaps`, so the uploading card hands over to the posted one
-    /// without its circle jumping.
-    var cornerOverlaps = false { didSet { if cornerOverlaps != oldValue { setNeedsLayout() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1466,8 +1441,7 @@ final class StoryUploadingCardUIView: UIView {
         dim.frame = clip.bounds
 
         let a = StoryCornerCircle.avatar
-        spinHost.frame = CGRect(x: 8, y: StoryRowMetrics.cornerY(cardH: h, overlaps: cornerOverlaps),
-                                width: a, height: a)
+        spinHost.frame = CGRect(x: 8, y: h - 8 - a, width: a, height: a)
         avatar.frame = spinHost.bounds
         spinHost.layer.shadowPath = UIBezierPath(ovalIn: spinHost.bounds).cgPath
 
@@ -1485,9 +1459,7 @@ final class StoryUploadingCardUIView: UIView {
                                     clockwise: true).cgPath
         CATransaction.commit()
 
-        label.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGap
-                                + (cornerOverlaps ? StoryRowMetrics.overlapExtra : 0),
-                             width: w, height: StoryRowMetrics.labelH)
+        label.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGap, width: w, height: StoryRowMetrics.labelH)
         startSpin()
         MediaOpenRects.capture(MediaOpenRects.key(.storyRow, StoryDoor.uploadingSourceKey),
                                heroBox.convert(heroBox.bounds, to: nil),
@@ -1538,13 +1510,11 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
     /// viewer's next person is the card to the right (owner 2026-10-11, "the viewer walks the page
     /// as drawn"). nil everywhere else, and then `onOpen` runs exactly as before.
     var onOpenInOrder: ((StoryGroup, [StoryGroup]) -> Void)?
-    /// NEWS PAGE ONLY: the corner circle on the card's bottom edge (see `StoryRowMetrics.overlapExtra`).
-    var cornerOverlaps: Bool = false {
+    /// NEWS PAGE ONLY: four whole cards across (see `StoryRowMetrics.cardW(rowWidth:fourAcross:)`).
+    /// The cards themselves are drawn exactly as on the chat list; only their width changes.
+    var fourAcross: Bool = false {
         didSet {
-            guard cornerOverlaps != oldValue else { return }
-            myCard.cornerOverlaps = cornerOverlaps
-            uploadingCard.cornerOverlaps = cornerOverlaps
-            for card in friendCards.values { card.cornerOverlaps = cornerOverlaps }
+            guard fourAcross != oldValue else { return }
             setNeedsLayout()
         }
     }
@@ -1745,7 +1715,6 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             live.insert(g.id)
             let card = friendCards[g.id] ?? {
                 let c = StoryCardUIView()
-                c.cornerOverlaps = cornerOverlaps
                 c.alpha = 0
                 fresh.insert(g.id)
                 friendCards[g.id] = c
@@ -1842,9 +1811,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
     // MARK: Layout
 
     private func layoutCards(removing gone: [String], fresh: Set<String> = [], animated: Bool) {
-        let w = StoryRowMetrics.cardW(rowWidth: rowWidth, cornerOverlaps: cornerOverlaps)
+        let w = StoryRowMetrics.cardW(rowWidth: rowWidth, fourAcross: fourAcross)
         let h = StoryRowMetrics.cardH(cardW: w) + StoryRowMetrics.labelGap + StoryRowMetrics.labelH
-            + (cornerOverlaps ? StoryRowMetrics.overlapExtra : 0)
         let y = StoryRowMetrics.vPad
 
         func place(_ v: UIView, at index: Int) {
@@ -1881,7 +1849,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
         let count = displayedIds.count + 1
         let contentW = StoryRowMetrics.hPad * 2 + CGFloat(count) * w
             + CGFloat(max(0, count - 1)) * StoryRowMetrics.spacing
-        let rowH = StoryRowMetrics.rowH(rowWidth: rowWidth, cornerOverlaps: cornerOverlaps)
+        let rowH = StoryRowMetrics.rowH(rowWidth: rowWidth, fourAcross: fourAcross)
         scrollView.contentSize = CGSize(width: contentW, height: rowH)
         content.frame = CGRect(x: 0, y: 0, width: contentW, height: rowH)
 
@@ -2082,7 +2050,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             // `.id(g.authorUid)` had.
             displayedOthers.first(where: { $0.id == id })?.authorUid == uid
         }) else { return }
-        let w = StoryRowMetrics.cardW(rowWidth: rowWidth, cornerOverlaps: cornerOverlaps)
+        let w = StoryRowMetrics.cardW(rowWidth: rowWidth, fourAcross: fourAcross)
         let x = StoryRowMetrics.hPad + CGFloat(index + 1) * (w + StoryRowMetrics.spacing)
         // `scrollView.bounds.origin` IS the content offset, so this rectangle is exactly what is on
         // screen right now — no arithmetic to get wrong. The card is given the same y and height so
@@ -2292,8 +2260,8 @@ struct StoriesRow: UIViewRepresentable {
     /// story door; see the note on the action itself.
     var onPostedStories: (StoryGroup) -> Void = { _ in }
     /// NEWS PAGE ONLY (newsfeed SPEC 8.1). Last, with defaults, so every existing call site is
-    /// unchanged: the circle on the card's bottom edge, and the opener handed the order as drawn.
-    var cornerOverlaps: Bool = false
+    /// unchanged: four whole cards across, and the opener handed the order as drawn.
+    var fourAcross: Bool = false
     var onOpenInOrder: ((StoryGroup, [StoryGroup]) -> Void)? = nil
 
     func makeUIView(context: Context) -> StoriesRowUIView {
@@ -2314,7 +2282,7 @@ struct StoriesRow: UIViewRepresentable {
         v.onOpenUploading = onOpenUploading
         v.onPostedStories = onPostedStories
         v.onOpenInOrder = onOpenInOrder
-        v.cornerOverlaps = cornerOverlaps
+        v.fourAcross = fourAcross
         v.freezeRings = freezeRings      // before the order: both observers re-lay out, and the
         v.freezeOrder = freezeOrder      // last: its observer re-lays the row out
     }
@@ -2324,6 +2292,6 @@ struct StoriesRow: UIViewRepresentable {
     /// layout pass. Every part of it is a constant or derives from the screen width.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: StoriesRowUIView, context: Context) -> CGSize? {
         let width = proposal.width ?? AppWindow.bounds.width
-        return CGSize(width: width, height: StoryRowMetrics.rowH(rowWidth: width, cornerOverlaps: cornerOverlaps))
+        return CGSize(width: width, height: StoryRowMetrics.rowH(rowWidth: width, fourAcross: fourAcross))
     }
 }
