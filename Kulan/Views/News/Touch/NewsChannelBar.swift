@@ -138,7 +138,7 @@ struct NewsChannelBar: View {
     @ViewBuilder private func leftButton(_ label: NewsBarLabel, _ f: NewsBarFacts) -> some View {
         switch label {
         case .addToNews, .legacy:
-            Button { follow(f) } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
+            Button { addToChats() } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
                 .buttonStyle(.plain)
                 .disabled(state.isBusy)
                 .accessibilityLabel("Add to Chats")
@@ -193,14 +193,22 @@ struct NewsChannelBar: View {
 
     // MARK: Actions
 
-    /// Follow (centre) and "add chat" (left) while not following: a normal follow into Chats.
+    /// Follow (centre) while not following: a follow into News only (owner 2026-12-03).
     private func follow(_ f: NewsBarFacts) {
         pressed = false
         // "Remove from Chats" still inside its 5 s: take it back, the channel stays in Chats.
         if undo.newsUnfollowWaiting(cid) { undo.undo(); return }
         // Its unfollow is already on the way: wait for it (the bar stays "Follow").
         guard !f.removingFromChats else { return }
-        addToChats()
+        // ⛔ OWNER 2026-12-03 (build 1304, "when I follow, add to chat happens automatically"):
+        // Follow puts the channel in News only. Chats is the separate "add chat" button that shows
+        // after the follow.
+        followInNews()
+    }
+
+    private func followInNews() {
+        guard NetworkState.shared.isOnline else { Self.say(NewsError(reason: .network).barWords); return }
+        run(.addNews, done: "Following") { _ = try await NewsChannelNews.shared.addToNews(cid: cid) }
     }
 
     private func moveToNews() {
