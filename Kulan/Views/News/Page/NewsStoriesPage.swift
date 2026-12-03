@@ -87,6 +87,8 @@ struct NewsStoriesPage: View {
                            onClose: { model.showsTopicSheet = false },
                            onPick: { key in
                                model.showsTopicSheet = false
+                               // The rollout may have closed while the sheet was up: All only then.
+                               guard key == nil || NewsTopicFilter.available else { return }
                                model.router.selectTopic(key)
                            })
         }
@@ -279,6 +281,8 @@ struct NewsTopContent: View {
         // The rollout closed (panel) or the server refused: For you goes back to All, no menu entry
         // left to change it from.
         .onChange(of: NewsTopicFilter.available) { _, now in
+            // An open sheet closes too: a pick from it would ask for a topic again.
+            if !now { model.showsTopicSheet = false }
             if !now, NewsForYouStore.shared.topic != nil { model.router.selectTopic(nil) }
         }
     }

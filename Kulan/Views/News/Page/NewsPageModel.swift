@@ -126,8 +126,9 @@ import Observation
         case .hiddenChannels:
             openHiddenChannels()
         case .filterTopics:
-            // Only where the menu offers it: For you, with the filter available.
-            guard segment == .forYou, NewsTopicFilter.available else { return }
+            // Only where the menu offers it: For you, with the filter available, no search text (the
+            // results cover the feed and fold the pill, so a pick there would change nothing visible).
+            guard segment == .forYou, NewsTopicFilter.available, searchText.isEmpty else { return }
             showsTopicSheet = true
         case .mode(let m):
             setMode(m, animated: NewsPageRules.menuModeAnimates(searchActive: searchActive,
@@ -151,7 +152,8 @@ struct NewsMenuItems: View {
 
     var body: some View {
         let actions = NewsPageRules.menuActions(segment: model.segment,
-                                                topicsAvailable: NewsTopicFilter.available)
+                                                topicsAvailable: NewsTopicFilter.available
+                                                    && model.searchText.isEmpty)
         ForEach(actions.filter { !Self.isMode($0) }, id: \.self) { action in
             item(action)
         }
