@@ -438,7 +438,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         }
     }
 
-    static let forwardNameFont = UIFont.systemFont(ofSize: 14, weight: .semibold)
+    /// The source's name: the line's size, semibold (the owner's picture: one size, the name bold).
+    static let forwardNameFont = UIFont.systemFont(ofSize: NewsExpandedMetrics.forwardFont.pointSize, weight: .semibold)
 
     /// The line's words: grey "Forwarded from ", then (with a face) the face 4 pt before the name in
     /// the label colour, semibold; without one, the old all-grey line.
@@ -577,7 +578,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         if let s = shape.showMore {
             let sw = ceil(showMoreLabel.sizeThatFits(CGSize(width: s.width, height: s.height)).width)
             showMoreLabel.frame = CGRect(x: s.minX, y: s.minY, width: min(sw, s.width), height: s.height)
-            showMoreHit.frame = CGRect(x: s.minX, y: s.minY, width: s.width, height: max(s.height, 44))
+            // 44 tall, but never over the reply strip that now sits 6 pt under the line (its taps
+            // open the post, not Show more).
+            let room = shape.reply.map { $0.minY - s.minY } ?? 44
+            showMoreHit.frame = CGRect(x: s.minX, y: s.minY, width: s.width, height: max(s.height, min(44, room)))
         }
         if let g = shape.gallery {
             gallery.frame = CGRect(x: 0, y: g.minY, width: w, height: g.height)

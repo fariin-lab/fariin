@@ -181,7 +181,7 @@ enum NewsExpandedMetrics {
 
     /// Every part's frame in row coordinates. `textLines` is the full text's line count (0 = no text
     /// block); `summary` draws one 20 pt summary line instead of the text. `reply` / `quote`: the
-    /// heights of the reply box above the text and the quoted post's card under the text and photos (2026-12-03),
+    /// heights of the reply box under the text and the quoted post's card under the photos (2026-12-03),
     /// 0 for none.
     static func layout(width: CGFloat, forwarded: Bool, textLines: Int, summary: Bool, expanded: Bool,
                        pitch: CGFloat, media: [CGSize], hasCard: Bool, reply: CGFloat = 0,

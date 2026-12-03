@@ -253,7 +253,7 @@ final class NewsQuoteCardView: UIView {
     }
 }
 
-/// The chat's reply box inside a News row (a reply above the text, or Compact's quote).
+/// The chat's reply box inside a News row (a Full row's reply under the text, or Compact's quote).
 final class NewsQuoteStripView: UIView {
     private let box = BubbleQuoteView()
     var onTap: (() -> Void)? {

@@ -61,7 +61,7 @@ import UIKit
     private var generation = 0
     /// Extra room above the bottom safe area (a channel's bar sits there).
     private var lift: CGFloat = 0
-    /// 50 pt at the default text size, taller with Dynamic Type (review fix).
+    /// 40 pt at the default text size, taller with Dynamic Type (review fix).
     private var barHeight: CGFloat { max(Self.height, ceil(label.font.lineHeight) + 20) }
 
     private init(text: String, symbol: String?, undoTitle: String?, onUndo: (() -> Void)?, onExpire: (() -> Void)?) {
