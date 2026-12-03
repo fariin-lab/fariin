@@ -10,7 +10,7 @@ import UIKit
 @MainActor final class NewsUndoToast: UIView {
     private static weak var current: NewsUndoToast?
 
-    static let height: CGFloat = 50
+    static let height: CGFloat = 40
     static let defaultDuration: TimeInterval = 5
 
     /// Shows a toast over `host` (the list's view), above its bottom safe area (the tab bar). A scroll
@@ -62,7 +62,7 @@ import UIKit
     /// Extra room above the bottom safe area (a channel's bar sits there).
     private var lift: CGFloat = 0
     /// 50 pt at the default text size, taller with Dynamic Type (review fix).
-    private var barHeight: CGFloat { max(Self.height, ceil(label.font.lineHeight) + 30) }
+    private var barHeight: CGFloat { max(Self.height, ceil(label.font.lineHeight) + 20) }
 
     private init(text: String, symbol: String?, undoTitle: String?, onUndo: (() -> Void)?, onExpire: (() -> Void)?) {
         self.onUndo = onUndo
@@ -126,13 +126,19 @@ import UIKit
     }
 
     private func layoutIn(_ host: UIView) {
+        // Owner 2026-12-03 (build 1304, "that card make it small"): a small pill sized to its words,
+        // centred, not a bar across the screen.
         let side: CGFloat = 16
-        let w = max(0, host.bounds.width - side * 2)
+        let maxW = max(0, host.bounds.width - side * 2)
         let h = barHeight
+        let undoRoom: CGFloat = undoButton.superview == nil ? 0 : 72
+        let iconRoom: CGFloat = icon.superview == nil ? 0 : 28 + 6
+        let textW = ceil(label.intrinsicContentSize.width)
+        let w = min(maxW, (iconRoom > 0 ? 16 : 20) + iconRoom + textW + 20 + undoRoom)
         let y = host.bounds.height - host.safeAreaInsets.bottom - 8 - lift - h
-        frame = CGRect(x: side, y: y, width: w, height: h)
+        frame = CGRect(x: ((host.bounds.width - w) / 2).rounded(), y: y, width: w, height: h)
         glass.layer.cornerRadius = h / 2
-        autoresizingMask = [.flexibleTopMargin, .flexibleWidth]
+        autoresizingMask = [.flexibleTopMargin, .flexibleLeftMargin, .flexibleRightMargin]
         glass.frame = bounds
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let undoW: CGFloat = undoButton.superview == nil ? 0 : 72
