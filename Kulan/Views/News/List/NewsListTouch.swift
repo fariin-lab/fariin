@@ -6,12 +6,19 @@ import UIKit
 @MainActor protocol NewsSwipeRow: AnyObject {
     var post: NewsPost? { get }
     var swipe: NewsSwipeController? { get set }
+    /// The view the swipe moves (inside `contentView`; never `contentView` itself).
+    var swipeContent: UIView { get }
+    /// The swipe moved the row: any press highlight goes at once (no grey on a sliding row).
+    func endPressHighlight()
     var motionView: UIView { get }
     var separatorView: UIView { get }
 }
 
 extension NewsCompactCell: NewsSwipeRow {}
-extension NewsExpandedCell: NewsSwipeRow {}
+extension NewsExpandedCell: NewsSwipeRow {
+    /// Full rows have no press highlight.
+    func endPressHighlight() {}
+}
 
 /// The For you row slot of `NewsItem.hidden` (SPEC 6.4 hidden panel, stage 3): it holds ONE
 /// `NewsHiddenPanelView` for the post it shows. A reused cell for another post builds a new panel (the

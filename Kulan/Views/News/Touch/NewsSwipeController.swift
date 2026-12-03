@@ -2,17 +2,21 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 /// Swipe actions on For you rows (newsfeed SPEC 8.7, ANIMATIONS 11): left edge dragging right =
-/// "Interesting", right edge dragging left = "Not Interested". Button only on each side (owner's
-/// step 0 default), never a full-row fill. Added and search rows never get one.
+/// "Interesting", right edge dragging left = "Not Interested". Added and search rows never get one.
+/// Looks like the system list swipe (owner 2026-12-03): the whole row slides as one, clipped to the
+/// row; behind it the revealed gap is filled edge to edge, full row height, in the action's colour
+/// (green Interesting on the left, system red Not Interested on the right) with the white glyph
+/// centred in it. No plate, no circle, no grey under the moving row.
 ///
 /// HOW A CELL USES IT (lane L2):
-///   • `content` is a wrapper view the controller moves with `transform`; nothing else may set that
-///     view's transform or alpha. The cascade rise, `NewsHiddenMotion.fadeOut` and
+///   • `content` is a wrapper view INSIDE `contentView` the controller moves with `transform`; nothing
+///     else may set that view's transform or alpha. Never `contentView` itself: the cell's own layout
+///     writes `contentView.frame`, which cancels a transform there (TF 1303: the text stayed put while
+///     the action slid). The cascade rise, `NewsHiddenMotion.fadeOut` and
 ///     `NewsHiddenMotion.undoReturn` must target a view INSIDE `content`, never `content` itself (the
 ///     close spring keeps writing its transform for about 0.5 s after a Not Interested swipe).
-///   • `content` must have a CLEAR background (put the row's colour on the cell behind it): the grey
-///     plate that tracks the row (ANIMATIONS 11.4 / 11.5) sits right under `content`. The tinted
-///     underlay pinned to the row (the revealed gap) shows either way.
+///   • `content` has a CLEAR background, so the row keeps the list's own ground while it moves. The
+///     action fill only ever covers the revealed gap, never under the row.
 ///   • `onInteresting` must only ever ADD the like (the swipe shows no vote state, so it never takes
 ///     one back): `if store.voteState(post) != .liked { store.vote(post, like: true) }`. Taking a like
 ///     back is the long-press menu's job, where the checked "Interesting" row shows it.
@@ -23,7 +27,6 @@ import UIKit.UIGestureRecognizerSubclass
 ///     opening a post closes `openController` without animation (NewsOpenRouter does).
 ///   • A row tap first asks `handleTap(at:)`; true = the tap was used (close, or a revealed button).
 ///   • `offsetChanged` reports the content's x offset each frame (the floating avatar follows it).
-///   • `setHighlighted(_:)` can drive the press highlight on the same plate (optional).
 ///
 /// The collection view's vertical pan waits for this swipe to fail (`shouldBeRequiredToFailBy`); the
 /// swipe fails at once outside the edge zones and as soon as the movement turns vertical.
@@ -53,42 +56,29 @@ import UIKit.UIGestureRecognizerSubclass
 
     private let pan = NewsSwipeGesture()
     private let tap = NewsSwipeTap()
-    private let surface = UIView()
-    /// The revealed gap's tint, pinned to the row (approved stage 3 phone: the side's colour at 18 %).
+    /// The revealed gap, filled solid in the showing side's colour, pinned to the row's edge.
     private let underlay = UIView()
+    /// Interesting: the system green (light and dark values of its own).
+    private static let leftTint = UIColor.systemGreen
     /// The Not Interested red: the system red, so light mode gets its own value (#ff3b30) and dark
     /// mode the approved phone's #ff453a.
     private static let rightTint = UIColor.systemRed
-    /// The grey plate made opaque: the list's ground with the tertiary fill laid over it, resolved
-    /// per trait. A see-through plate let the tinted underlay wash over the whole moving row; the
-    /// approved design keeps the row opaque and shows the tint only in the revealed gap.
-    private static let plate = UIColor { t in
-        let base = UIColor.systemBackground.resolvedColor(with: t)
-        let over = UIColor.tertiarySystemFill.resolvedColor(with: t)
-        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
-        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
-        guard base.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
-              over.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else { return base }
-        return UIColor(red: r1 * (1 - a2) + r2 * a2, green: g1 * (1 - a2) + g2 * a2,
-                       blue: b1 * (1 - a2) + b2 * a2, alpha: 1)
-    }
-    private let leftButton = NewsSwipeButton(symbol: "hand.thumbsup.fill", fill: .fariinAction,
-                                             glyph: .onFariinAction, label: "Interesting")
-    private let rightButton = NewsSwipeButton(symbol: "hand.thumbsdown.fill", fill: NewsSwipeController.rightTint,
-                                              glyph: .white, label: "Not Interested")
+    private let leftButton = NewsSwipeGlyph(symbol: "hand.thumbsup.fill", label: "Interesting")
+    private let rightButton = NewsSwipeGlyph(symbol: "hand.thumbsdown.fill", label: "Not Interested")
+    /// The row is clipped while it moves; what the host had before comes back at rest.
+    private var clipping = false
+    private var clipWas = false
     private let ticker = NewsSwipeTicker()
 
     // MARK: Motion state (ANIMATIONS 11.1 - 11.8)
 
     /// Content x offset in `host` points: positive = moved right (the left button shows).
     private var body = NewsSwipeSpring(response: 0.5, damping: 1.0)
-    /// Grey surface progress and opacity.
+    /// Swipe surface progress (the separator fades with it).
     private var surfaceSpring = NewsSwipeSpring(response: 0.66, damping: 0.95)
     private var scaleSpring = NewsSwipeSpring(response: 0.5, damping: 0.7)
     private var alphaSpring = NewsSwipeSpring(response: 0.25, damping: 1.0)
-    /// 11.5: the plate's opacity, from a held row's highlight to 1 and back (0.66 / 0.95).
-    private var opacitySpring = NewsSwipeSpring(response: 0.66, damping: 0.95)
-    /// 11.3: the revealed button widens to fill the revealed gap while armed (0.5 / 1.0).
+    /// 11.3: armed, the glyph leaves its stuck place and rides next to the row's edge (0.5 / 1.0).
     private var widenSpring = NewsSwipeSpring(response: 0.5, damping: 1.0)
 
     private var side: NewsSwipeSide?
@@ -97,7 +87,6 @@ import UIKit.UIGestureRecognizerSubclass
     /// Once armed in a touch, the body tracks on its spring for the rest of that touch (11.2).
     private var springTracking = false
     private var dragBase: CGFloat = 0
-    private var highlight: CGFloat = 0
 
     init(host: UIView, content: UIView, separator: UIView?, onInteresting: @escaping () -> Void,
          onNotInterested: @escaping () -> Void, canBegin: @escaping (CGPoint) -> Bool) {
@@ -109,24 +98,16 @@ import UIKit.UIGestureRecognizerSubclass
         self.canBegin = canBegin
         super.init()
 
-        surface.isUserInteractionEnabled = false
-        surface.backgroundColor = NewsSwipeController.plate
-        surface.alpha = 0
-        surface.layer.cornerCurve = .continuous
         underlay.isUserInteractionEnabled = false
-        underlay.alpha = 0
+        underlay.isHidden = true
         for b in [leftButton, rightButton] {
             b.alpha = 0
             b.isUserInteractionEnabled = false
         }
-        if content.superview === host {
-            host.insertSubview(surface, belowSubview: content)
-        } else {
-            host.insertSubview(surface, at: 0)
-        }
-        host.insertSubview(underlay, belowSubview: surface)
-        host.insertSubview(leftButton, aboveSubview: surface)
-        host.insertSubview(rightButton, aboveSubview: surface)
+        // Under everything the cell draws (its contentView holds the moving row).
+        host.insertSubview(underlay, at: 0)
+        host.insertSubview(leftButton, aboveSubview: underlay)
+        host.insertSubview(rightButton, aboveSubview: underlay)
 
         pan.delegate = self
         pan.canStart = { [weak self] p in self?.mayStart(at: p) ?? false }
@@ -171,35 +152,20 @@ import UIKit.UIGestureRecognizerSubclass
         pan.isEnabled = isEnabled
         close(animated: false)
         side = nil
-        highlight = 0
         apply()
     }
 
     /// A tap on the row. True when the swipe used it: an open row closes (a tap on its revealed
-    /// button performs that button first). False = the row handles the tap as usual.
+    /// action performs that action first). False = the row handles the tap as usual.
     @discardableResult
     func handleTap(at point: CGPoint) -> Bool {
         guard isOpen || !body.isSettled || abs(body.value) > 0.5 else { return false }
-        if isOpen, let side, buttonFrame(for: side).insetBy(dx: -8, dy: -8).contains(point) {
+        if isOpen, let side, revealedFrame().contains(point) {
             perform(side)
         } else {
             close(animated: true)
         }
         return true
-    }
-
-    /// The press highlight on the same plate the swipe uses (ANIMATIONS 10.1 / 10.2): on at once,
-    /// off over 0.4 s easeInOut (immediately under Reduce Motion).
-    func setHighlighted(_ on: Bool) {
-        highlight = on ? 1 : 0
-        if on || NewsMotion.reduceMotion {
-            apply()
-        } else {
-            let to = max(0, min(1, opacitySpring.value))
-            UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
-                self.surface.alpha = to
-            }
-        }
     }
 
     // MARK: Gesture
@@ -231,8 +197,6 @@ import UIKit.UIGestureRecognizerSubclass
             // Regrab mid-settle starts from what is on screen (11.1).
             dragBase = body.value * (side?.sign ?? 1)
             alphaSpring.response = 0.25
-            // 11.5: the plate starts from the press highlight already on it, not from 0.
-            if highlight > opacitySpring.value { opacitySpring.value = highlight }
             Self.openController = self
             drag(g, width: w)
         case .changed:
@@ -332,7 +296,6 @@ import UIKit.UIGestureRecognizerSubclass
     private func setTargets(body b: CGFloat?, surface s: CGFloat, settle: Bool) {
         if let b { body.target = b }
         surfaceSpring.target = s
-        opacitySpring.target = s
         widenSpring.target = armed ? 1 : 0
         let along = abs(body.target)
         let p = NewsSwipeMath.buttonProgress(along)
@@ -344,7 +307,6 @@ import UIKit.UIGestureRecognizerSubclass
     private func snapAll() {
         body.snap(to: body.target)
         surfaceSpring.snap(to: surfaceSpring.target)
-        opacitySpring.snap(to: opacitySpring.target)
         widenSpring.snap(to: widenSpring.target)
         scaleSpring.snap(to: scaleSpring.target)
         alphaSpring.snap(to: alphaSpring.target)
@@ -371,7 +333,7 @@ import UIKit.UIGestureRecognizerSubclass
     }
 
     private var settled: Bool {
-        body.isSettled && surfaceSpring.isSettled && opacitySpring.isSettled && widenSpring.isSettled
+        body.isSettled && surfaceSpring.isSettled && widenSpring.isSettled
             && scaleSpring.isSettled && alphaSpring.isSettled
     }
 
@@ -391,14 +353,12 @@ import UIKit.UIGestureRecognizerSubclass
         }
         if NewsMotion.reduceMotion {
             surfaceSpring.snap(to: surfaceSpring.target)
-            opacitySpring.snap(to: opacitySpring.target)
             widenSpring.snap(to: widenSpring.target)
             scaleSpring.snap(to: scaleSpring.target)
             alphaSpring.snap(to: alphaSpring.target)
             if !dragging { body.snap(to: body.target) }
         } else {
             surfaceSpring.step(dt)
-            opacitySpring.step(dt)
             widenSpring.step(dt)
             scaleSpring.step(dt)
             alphaSpring.step(dt)
@@ -415,56 +375,63 @@ import UIKit.UIGestureRecognizerSubclass
         content.transform = abs(x) < 0.01 ? .identity : CGAffineTransform(translationX: x, y: 0)
         offsetChanged(x)
 
+        // The moving row never draws outside its own row (the neighbours stay clean).
+        if abs(x) > 0.5 {
+            if !clipping {
+                clipWas = host.clipsToBounds
+                host.clipsToBounds = true
+                clipping = true
+            }
+        } else if clipping {
+            host.clipsToBounds = clipWas
+            clipping = false
+        }
+
         let b = host.bounds
         let progress = max(0, min(1, surfaceSpring.value))
-        surface.frame = b.offsetBy(dx: x, dy: 0)
-        // Only the revealed gap is tinted; the moving row (on its opaque plate) covers the rest.
-        if x > 0.5 {
-            underlay.frame = CGRect(x: 0, y: 0, width: x, height: b.height)
-        } else if x < -0.5 {
-            underlay.frame = CGRect(x: b.width + x, y: 0, width: -x, height: b.height)
-        } else {
-            underlay.frame = CGRect(x: 0, y: 0, width: 0, height: b.height)
-        }
-        let tintSide: NewsSwipeSide? = x > 0.5 ? .left : (x < -0.5 ? .right : side)
-        if let tintSide {
-            let tint: UIColor = tintSide == .left ? .fariinAction : Self.rightTint
-            underlay.backgroundColor = tint.withAlphaComponent(0.18)
-        }
-        underlay.alpha = tintSide == nil ? 0 : progress
-        surface.layer.cornerRadius = NewsSwipeMath.surfaceCorner(height: b.height, progress: progress)
-        surface.alpha = max(highlight, max(0, min(1, opacitySpring.value)))
         separator?.alpha = 1 - progress
 
-        let showing: NewsSwipeSide? = x > 0.5 ? .left : (x < -0.5 ? .right : side)
+        // The revealed gap only, solid, full row height: the row (clear, on the list's ground) covers
+        // the rest, so nothing tints or greys the row itself.
+        let showing: NewsSwipeSide? = x > 0.5 ? .left : (x < -0.5 ? .right : nil)
+        underlay.frame = revealedFrame()
+        underlay.backgroundColor = showing == .right ? Self.rightTint : Self.leftTint
+        underlay.isHidden = showing == nil
+
         let scale = max(0.01, scaleSpring.value)
         let alpha = max(0, min(1, alphaSpring.value))
-        for (s, button) in [(NewsSwipeSide.left, leftButton), (NewsSwipeSide.right, rightButton)] {
-            let on = showing == s && abs(x) > 0.5
-            button.transform = .identity
-            button.frame = buttonFrame(for: s)
-            button.transform = CGAffineTransform(scaleX: scale, y: scale)
-            button.alpha = on ? alpha : 0
+        let d = NewsSwipeGlyph.side
+        for (s, glyph) in [(NewsSwipeSide.left, leftButton), (NewsSwipeSide.right, rightButton)] {
+            let on = showing == s
+            glyph.transform = .identity
+            glyph.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            glyph.center = CGPoint(x: glyphCenterX(for: s, width: b.width), y: b.midY)
+            glyph.transform = CGAffineTransform(scaleX: scale, y: scale)
+            glyph.alpha = on ? alpha : 0
         }
     }
 
-    /// The revealed button's frame in `host`: pinned at the edge inset until the row passes the open
-    /// distance, then it keeps the inset from the content's edge. Armed, it widens on its spring to
-    /// fill the revealed gap (11.3: a capsule, `NewsSwipeMath.widenedWidth`).
-    private func buttonFrame(for s: NewsSwipeSide) -> CGRect {
+    /// The revealed gap in `host`: from the row's edge to the moved content's edge.
+    private func revealedFrame() -> CGRect {
         guard let host else { return .zero }
         let b = host.bounds
         let x = body.value
-        let bw = NewsSwipeMath.widenedWidth(reveal: abs(x), progress: widenSpring.value)
-        let inset = NewsSwipeMath.edgeInset
-        let minX: CGFloat
-        switch s {
-        case .left:
-            minX = max(inset, x - inset - bw)
-        case .right:
-            minX = min(b.width - inset - bw, b.width + x + inset)
-        }
-        return CGRect(x: minX, y: b.minY, width: bw, height: b.height)
+        if x > 0.5 { return CGRect(x: 0, y: 0, width: x, height: b.height) }
+        if x < -0.5 { return CGRect(x: b.width + x, y: 0, width: -x, height: b.height) }
+        return CGRect(x: 0, y: 0, width: 0, height: b.height)
+    }
+
+    /// The glyph's centre x in `host`. It rides in the middle of the revealed gap until the gap
+    /// reaches the open distance, then stays there at the edge; armed, it moves over on its spring to
+    /// ride next to the row's edge (the full-swipe cue).
+    private func glyphCenterX(for s: NewsSwipeSide, width w: CGFloat) -> CGFloat {
+        let reveal = abs(body.value)
+        let half = NewsSwipeMath.openDistance / 2
+        let stuck = min(reveal / 2, half)
+        let follow = max(stuck, reveal - half)
+        let p = max(0, min(1, widenSpring.value))
+        let fromEdge = stuck + (follow - stuck) * p
+        return s == .left ? fromEdge : w - fromEdge
     }
 }
 
@@ -569,39 +536,24 @@ import UIKit.UIGestureRecognizerSubclass
 
 // MARK: - Button and ticker
 
-/// One revealed swipe button (approved stage 3 phone): a 50 pt circle filled with its colour and the
-/// glyph (SF Symbol 20 semibold) on it in the ink colour, centred in the row's height.
-private final class NewsSwipeButton: UIView {
-    private let circle = UIView()
-    private let icon = UIImageView()
+/// The revealed action's white glyph (the app's own thumbs glyphs, as in the News vote menu), SF
+/// Symbol 20 semibold, sitting on the solid action fill.
+private final class NewsSwipeGlyph: UIImageView {
+    /// The glyph's box side in points.
+    static let side: CGFloat = 44
 
-    init(symbol: String, fill: UIColor, glyph: UIColor, label: String) {
+    init(symbol: String, label: String) {
+        // init(frame:), not init(image:): UIKit's init(image:) calls init(frame:) on the subclass.
         super.init(frame: .zero)
-        circle.backgroundColor = fill
-        circle.isUserInteractionEnabled = false
-        circle.layer.cornerCurve = .circular
-        addSubview(circle)
         let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
-        icon.image = UIImage(systemName: symbol, withConfiguration: cfg)
-        icon.tintColor = glyph
-        icon.contentMode = .center
-        circle.addSubview(icon)
+        image = UIImage(systemName: symbol, withConfiguration: cfg)
+        tintColor = .white
+        contentMode = .center
         isAccessibilityElement = false
         accessibilityLabel = label
     }
 
     required init?(coder: NSCoder) { return nil }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // A 50 pt circle at rest; widened while armed (11.3) it stretches into a capsule of the same
-        // height, the glyph staying in its middle.
-        let d = min(NewsSwipeMath.buttonWidth, bounds.width, bounds.height)
-        let cw = max(d, bounds.width)
-        circle.frame = CGRect(x: (bounds.width - cw) / 2, y: (bounds.height - d) / 2, width: cw, height: d)
-        circle.layer.cornerRadius = d / 2
-        icon.frame = circle.bounds
-    }
 }
 
 /// Frame clock for the swipe springs. Stops itself when the controller is gone or settled.
