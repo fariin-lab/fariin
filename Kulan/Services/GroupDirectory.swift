@@ -560,15 +560,21 @@ enum GroupNameCheck: Equatable {
     /// for a group and a channel alike. The server's own "This group is not public." said neither.
     nonisolated static let goneText = "This group or channel is private now, or it was deleted."
 
-    @MainActor fileprivate static func noteGone(cid: String?, name: String?) {
-        var target = cid
-        if let n = name?.lowercased(), !n.isEmpty {
-            if target == nil { target = nameToCid[n] ?? previews["n:" + n]?.cid }
-            nameToCid[n] = nil
-            previews["n:" + n] = nil
-            if deadNames[n] == nil { deadNames[n] = Date() }
-        }
-        guard let cid = target, safeId(cid) else { LiveGroupCard.noteChanged(); return }
+    /// The server said this @name leads to no public group. Only the NAME is known dead: the group
+    /// it pointed at may just have taken another one, so its id is returned for its own question.
+    @MainActor fileprivate static func noteDeadName(_ name: String?) -> String? {
+        guard let n = name?.lowercased(), !n.isEmpty else { return nil }
+        let known = nameToCid[n] ?? previews["n:" + n]?.cid
+        nameToCid[n] = nil
+        previews["n:" + n] = nil
+        if deadNames[n] == nil { deadNames[n] = Date() }
+        LiveGroupCard.noteChanged()
+        return known
+    }
+
+    /// The server said the group with this id is not public (asked by its id alone).
+    @MainActor fileprivate static func noteGone(cid: String?) {
+        guard let cid = cid, safeId(cid) else { LiveGroupCard.noteChanged(); return }
         goneCids[cid] = Date()
         if let p = previews["c:" + cid], !p.username.isEmpty { previews["n:" + p.username.lowercased()] = nil }
         previews["c:" + cid] = nil
@@ -634,8 +640,19 @@ enum GroupNameCheck: Equatable {
             // in the app's own words (see `noteGone`). Permission denied (banned, closed by
             // Fariin) keeps the server's words and the group.
             if ns.domain == FunctionsErrorDomain, ns.code == FunctionsErrorCode.notFound.rawValue {
+                // The server reads the @name first and ignores the id when both are sent, so a
+                // not-found then may only mean the group changed its @name (a Recent row saved
+                // before the rename): asked again by the id before anything is called gone.
                 let asked = args["cid"] as? String
-                await MainActor.run { noteGone(cid: asked, name: name) }
+                let known = await MainActor.run { noteDeadName(name) }
+                if let asked, args["username"] != nil { return await preview(name: nil, cid: asked) }
+                if asked == nil {
+                    // A link by @name: the name is dead (the page says so); the group behind it is
+                    // asked by its id in the background, throttled, and only that answer marks it gone.
+                    if let known { await MainActor.run { recheck(cid: known) } }
+                    return .refused(goneText)
+                }
+                await MainActor.run { noteGone(cid: asked) }
                 return .refused(goneText)
             }
             if ns.domain == FunctionsErrorDomain, ns.code == FunctionsErrorCode.permissionDenied.rawValue {

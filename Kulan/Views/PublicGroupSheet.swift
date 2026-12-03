@@ -470,7 +470,15 @@ struct PublicGroupSheet: View {
             // ⛔ GONE: MADE PRIVATE OR DELETED (owner 2026-12-03, a Recent channel the panel had
             // deleted). Nothing of it is left to show from outside: no card from a kept copy, no
             // locked chat with a grey Follow, only the plain page with its words and Go Back.
-            if !peekSaidYes, GroupDirectory.isGone(cid: target.cid ?? preview?.cid, name: target.name) {
+            // By @name alone (a link) the dead name decides: its group is asked by id in the
+            // background (`GroupDirectory.preview`), so its own gone mark may not be set yet.
+            if !peekSaidYes, GroupDirectory.isGone(cid: target.cid, name: target.name) {
+                // A chat drawn from the kept copy is taken down only after the push ended, as one
+                // is put up (`afterPush`): no navigation item swapped mid-transition.
+                if guest != nil {
+                    await afterPush()
+                    guard !Task.isCancelled else { return }
+                }
                 refusedText = why
                 provisionalGuest = false
                 guest = nil
