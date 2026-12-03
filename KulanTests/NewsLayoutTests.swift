@@ -608,10 +608,10 @@ final class NewsLayoutTests: XCTestCase {
                                               expanded: false, pitch: 22, media: [], hasCard: true)
         XCTAssertEqual(card.card, CGRect(x: 68, y: 25, width: 309, height: 56))
         XCTAssertEqual(card.height, 99)
-        // Nothing to show still fits the 46 pt avatar (8 + 46 + 18).
+        // Nothing to show still fits the 44 pt avatar (8 + 44 + 18).
         let empty = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                                expanded: false, pitch: 22, media: [], hasCard: false)
-        XCTAssertEqual(empty.height, 72)
+        XCTAssertEqual(empty.height, 70)
     }
 
     func testExpandedGalleryRows() {
@@ -708,8 +708,8 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 0), 108)
         // Stuck 8 pt under the visible top while the run passes.
         XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 300), 308)
-        // Parked at the run's end (18 pt bottom inset, 46 pt avatar) and leaving with it.
-        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 480), 436)
+        // Parked at the run's end (18 pt bottom inset, 44 pt avatar) and leaving with it.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 480), 438)
         // A run shorter than the avatar never moves.
         XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 140, visibleTop: 120), 108)
     }
