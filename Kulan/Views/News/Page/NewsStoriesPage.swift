@@ -67,8 +67,7 @@ struct NewsStoriesPage: View {
                 .opacity(query.isEmpty ? 1 : 0.5)
                 .disabled(!query.isEmpty)
             }
-            // The island is its own glass; without this iOS 26 wraps it in a second capsule [m31].
-            .sharedBackgroundVisibility(.hidden)
+            // Apple's segmented control in the principal slot, as the calls page: the bar's own glass.
             // SPEC 8.1: the mode button in the trailing slot; its long press is the News menu (8.6).
             ToolbarItem(placement: .topBarTrailing) {
                 NewsModeButton(model: model, searchActive: searchActive)

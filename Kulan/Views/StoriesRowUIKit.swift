@@ -119,7 +119,19 @@ import StoryUI
     /// Everyone else keeps the inside position (8 pt in, 8 pt up) and the old height.
     static let overlapExtra: CGFloat = 20
     static func rowH(rowWidth: CGFloat, cornerOverlaps: Bool) -> CGFloat {
-        rowH(rowWidth: rowWidth) + (cornerOverlaps ? overlapExtra : 0)
+        guard cornerOverlaps else { return rowH(rowWidth: rowWidth) }
+        return vPad * 2 + cardH(cardW: cardW(rowWidth: rowWidth, cornerOverlaps: true)) + labelGap + labelH
+            + overlapExtra
+    }
+
+    /// ⛔ NEWS PAGE: FOUR WHOLE CARDS ACROSS — owner 2026-12-03, "use my design, make 4, you already
+    /// have that code" / "use the one before". The one before is this row's own June 2026 layout
+    /// (commit dd6d13645, "exactly 4 full cards across screen width"): four cards, three gaps and a
+    /// margin at each end, no half card. Only where `cornerOverlaps` is on (the News page); the chat
+    /// list's strip and the Stories grid keep three and a half.
+    static func cardW(rowWidth: CGFloat, cornerOverlaps: Bool) -> CGFloat {
+        guard cornerOverlaps else { return cardW(rowWidth: rowWidth) }
+        return (min(rowWidth, maxRowWidth) - hPad * 2 - spacing * 3) / 4
     }
     /// Where the corner circle's top goes on a card `h` tall.
     static func cornerY(cardH h: CGFloat, overlaps: Bool) -> CGFloat {
@@ -477,9 +489,17 @@ final class StorySkeletonUIView: UIView {
 /// used to be permanent. The skeleton stays up between tries and it recovers the instant one lands.
 final class StoryCoverUIView: UIView {
     private let skeleton = StorySkeletonUIView()
+    /// The story's own blurred cover (`Story.blurThumb`, a ~30 px JPEG carried in its document), drawn
+    /// over the shimmer while the picture loads, as `StoryImage` does on the Stories page. Owner
+    /// 2026-12-03: My Story and a friend's card stayed a blank grey card on the News page.
+    private let blurView = UIImageView()
     private let imageView = UIImageView()
     private var url: String = ""
     private var loadTask: Task<Void, Never>?
+    /// The last load ended with no picture. The same url configured again, or the card coming back
+    /// on screen, tries once more: a single failed run used to leave the card grey for the session,
+    /// because `configure` ignores a url it already has.
+    private var loadFailed = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -506,19 +526,62 @@ final class StoryCoverUIView: UIView {
         layer.cornerCurve = .continuous
         clipsToBounds = true
         addSubview(skeleton)
+        blurView.contentMode = .scaleAspectFill
+        blurView.clipsToBounds = true
+        blurView.isHidden = true
+        addSubview(blurView)
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         imageView.isHidden = true
         addSubview(imageView)
     }
 
+    private static let blurCache = NSCache<NSString, UIImage>()
+
+    /// The decoded blur cover for `b64` (a few hundred bytes; memory only).
+    private static func blurImage(_ b64: String) -> UIImage? {
+        guard !b64.isEmpty else { return nil }
+        let key = b64 as NSString
+        if let hit = blurCache.object(forKey: key) { return hit }
+        guard let img = Data(base64Encoded: b64).flatMap(UIImage.init(data:)) else { return nil }
+        blurCache.setObject(img, forKey: key)
+        return img
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Back on screen with no picture: one more try (see `loadFailed`).
+        if window != nil, loadFailed, loadTask == nil, !url.isEmpty, imageView.image == nil {
+            startLoad()
+        }
+    }
+
+    private func startLoad() {
+        loadFailed = false
+        let target = url
+        loadTask = Task { [weak self] in
+            await self?.load(target)
+            guard let self, self.url == target else { return }
+            self.loadTask = nil
+            if self.imageView.image == nil { self.loadFailed = true }
+        }
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(url: String) {
-        guard url != self.url else { return }
+    func configure(url: String, blurThumb: String = "") {
+        let blur = Self.blurImage(blurThumb)
+        blurView.image = blur
+        blurView.isHidden = blur == nil
+        guard url != self.url else {
+            // Same picture: only a load that gave up runs again.
+            if loadFailed, loadTask == nil, !url.isEmpty, imageView.image == nil { startLoad() }
+            return
+        }
         self.url = url
         loadTask?.cancel()
         loadTask = nil
+        loadFailed = false
 
         // First frame from memory, exactly as `StoryImage.init` does — a fresh instance drawing one
         // skeleton frame over bytes we already hold is the card flash he filmed while scrolling.
@@ -527,7 +590,7 @@ final class StoryCoverUIView: UIView {
             show(warm, animated: false)
         } else {
             show(nil, animated: false)
-            loadTask = Task { [weak self] in await self?.load(url) }
+            startLoad()
         }
     }
 
@@ -609,7 +672,8 @@ final class StoryCoverUIView: UIView {
         for delay in delays {
             if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             if Task.isCancelled || url != target { return }
-            if let (data, _) = try? await MediaSession.shared.data(from: u),
+            if let (data, response) = try? await MediaSession.shared.data(from: u),
+               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                let (small, jpeg) = await Task.detached(priority: .userInitiated, operation: { Self.cardImage(data) }).value {
                 // The full bytes stay on disk where they always went (bytes only, nothing decoded),
                 // so opening the story or another screen's card needs no second download.
@@ -627,6 +691,7 @@ final class StoryCoverUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         skeleton.frame = bounds
+        blurView.frame = bounds
         imageView.frame = bounds
     }
 }
@@ -997,6 +1062,7 @@ final class StoryCardUIView: UIControl {
         let newest = group.stories.last
         let guarded = newest.map { $0.oneTime || $0.captureProtected } ?? false
         applyCover(guarded ? nil : newest?.previewUrl,
+                   blurThumb: guarded ? "" : (newest?.blurThumb ?? ""),
                    name: group.name.isEmpty ? "User" : group.name,
                    avatar: group.photoUrl,
                    emptyAvatarScale: 0.62,
@@ -1019,7 +1085,7 @@ final class StoryCardUIView: UIControl {
 
     /// My own card. `heroKey` is nil when there is nothing posted — there is no story to OPEN, so the
     /// tap composes instead, and the rectangle it registers is `emptyMyStoryKey` rather than a story.
-    func configureMine(coverUrl: String?, meName: String, mePhoto: String?, seen: [Bool],
+    func configureMine(coverUrl: String?, coverBlur: String = "", meName: String, mePhoto: String?, seen: [Bool],
                        heroKey: String?, animated: Bool,
                        onTap: @escaping () -> Void, onBadge: @escaping () -> Void) {
         self.onTap = onTap
@@ -1041,7 +1107,7 @@ final class StoryCardUIView: UIControl {
         // or this card waiting behind the uploading card at alpha 0, paints at once.
         let coverFlips = animated && didLayoutOnce && alpha > 0.01 && cover.isHidden == hasCover
         let apply = {
-            self.applyCover(coverUrl, name: meName, avatar: mePhoto,
+            self.applyCover(coverUrl, blurThumb: coverBlur, name: meName, avatar: mePhoto,
                             emptyAvatarScale: 0.48,
                             showBigBadge: !hasCover && seen.isEmpty)
 
@@ -1082,7 +1148,7 @@ final class StoryCardUIView: UIControl {
         setNeedsLayout()
     }
 
-    private func applyCover(_ url: String?, name: String, avatar: String?,
+    private func applyCover(_ url: String?, blurThumb: String = "", name: String, avatar: String?,
                             emptyAvatarScale: CGFloat, showBigBadge: Bool) {
         let has = !(url ?? "").isEmpty
         cover.isHidden = !has
@@ -1091,7 +1157,7 @@ final class StoryCardUIView: UIControl {
         self.emptyAvatarScale = emptyAvatarScale
         emptyAvatarSize = cardWidth * emptyAvatarScale
         if has {
-            cover.configure(url: url ?? "")
+            cover.configure(url: url ?? "", blurThumb: blurThumb)
         } else {
             // Roomy proportions (polish 2026-07-22): the circle stays well clear of the card edges —
             // a near-edge circle with a big badge read cramped, not pro.
@@ -1727,7 +1793,12 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             // Cover = last story, else the profile photo fills the card (rollback 2026-07-22: the
             // full-photo look is preferred). No photo at all → centered circle.
             let mine = repo.mine
-            myCard.configureMine(coverUrl: mine?.stories.last?.previewUrl ?? mePhoto,
+            let last = mine?.stories.last
+            // A video still without its poster has an EMPTY preview, not a missing one: the profile
+            // photo stands in for it instead of an empty card.
+            let preview = (last?.previewUrl).flatMap { $0.isEmpty ? nil : $0 }
+            myCard.configureMine(coverUrl: preview ?? mePhoto,
+                                 coverBlur: preview == nil ? "" : (last?.blurThumb ?? ""),
                                  meName: meName, mePhoto: mePhoto,
                                  seen: mine.map(displayedSeen) ?? [],
                                  heroKey: mine?.id,
@@ -1771,7 +1842,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
     // MARK: Layout
 
     private func layoutCards(removing gone: [String], fresh: Set<String> = [], animated: Bool) {
-        let w = StoryRowMetrics.cardW(rowWidth: rowWidth)
+        let w = StoryRowMetrics.cardW(rowWidth: rowWidth, cornerOverlaps: cornerOverlaps)
         let h = StoryRowMetrics.cardH(cardW: w) + StoryRowMetrics.labelGap + StoryRowMetrics.labelH
             + (cornerOverlaps ? StoryRowMetrics.overlapExtra : 0)
         let y = StoryRowMetrics.vPad
@@ -2011,7 +2082,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             // `.id(g.authorUid)` had.
             displayedOthers.first(where: { $0.id == id })?.authorUid == uid
         }) else { return }
-        let w = StoryRowMetrics.cardW(rowWidth: rowWidth)
+        let w = StoryRowMetrics.cardW(rowWidth: rowWidth, cornerOverlaps: cornerOverlaps)
         let x = StoryRowMetrics.hPad + CGFloat(index + 1) * (w + StoryRowMetrics.spacing)
         // `scrollView.bounds.origin` IS the content offset, so this rectangle is exactly what is on
         // screen right now — no arithmetic to get wrong. The card is given the same y and height so
