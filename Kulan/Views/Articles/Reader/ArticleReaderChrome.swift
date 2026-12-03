@@ -113,6 +113,9 @@ final class ArticleReaderChrome: UIView {
     let aaButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
     private let floatingRing = ArticleReaderChrome.glass()
+    /// Owner 2026-12-03: the ••• stays on screen while the capsule is tucked (Edit lives there).
+    private let floatingMore = ArticleReaderChrome.glass()
+    private let floatingMoreButton = UIButton(type: .system)
     let smallRing = ArticleRingView(avatarSize: 22, ringWidth: 2, gap: 2)
     private let minutesPill = ArticleReaderChrome.glass(interactive: false)
     private let minutesLabel = UILabel()
@@ -161,7 +164,10 @@ final class ArticleReaderChrome: UIView {
 
     /// Where the bottom capsule starts, from the bottom of the reader.
     static func capsuleBottomOffset(safeBottom: CGFloat) -> CGFloat {
-        safeBottom + (safeBottom < 1 ? bareBottomGap : bottomGap)
+        // Owner 2026-12-03: the bar is system-positioned UI, so it sits down in the bottom safe area
+        // (just above the home indicator, the way the system's own bottom bars do), not floating
+        // above it with the article showing underneath.
+        safeBottom < 1 ? bareBottomGap : max(bottomGap, safeBottom - 14)
     }
 
     /// The room the bottom capsule takes, measured up from the bottom edge (safe area included), so
@@ -245,6 +251,18 @@ final class ArticleReaderChrome: UIView {
         floatingRing.accessibilityLabel = "Show controls"
         floatingRing.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(ringTapped)))
         addSubview(floatingRing)
+
+        // The ••• alone, on the right, while the capsule is tucked away: same menu.
+        floatingMore.alpha = 0
+        floatingMoreButton.setImage(ArticleIcons.image("ic_more", system: "ellipsis", size: 17, weight: .semibold), for: .normal)
+        floatingMoreButton.tintColor = .label
+        floatingMoreButton.accessibilityLabel = "More"
+        floatingMoreButton.showsMenuAsPrimaryAction = true
+        floatingMoreButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+            done(self?.delegate?.chromeMoreMenu().children ?? [])
+        }])
+        floatingMore.contentView.addSubview(floatingMoreButton)
+        addSubview(floatingMore)
 
         // "4 min left".
         minutesPill.alpha = 0
@@ -369,6 +387,8 @@ final class ArticleReaderChrome: UIView {
             self.capsule.isUserInteractionEnabled = shown > 0.5
             self.floatingRing.alpha = self.tucked ? self.reveal : 0
             self.floatingRing.isUserInteractionEnabled = self.tucked && self.reveal > 0.5
+            self.floatingMore.alpha = self.floatingRing.alpha
+            self.floatingMore.isUserInteractionEnabled = self.floatingRing.isUserInteractionEnabled
             self.nameLabel.alpha = 1 - self.titleProgress
             self.titleLabel.alpha = self.titleProgress
         }
@@ -519,6 +539,8 @@ final class ArticleReaderChrome: UIView {
         centerHit.frame = CGRect(x: ring.frame.minX, y: 0, width: max(0, aaButton.frame.minX - ring.frame.minX), height: h)
 
         floatingRing.frame = CGRect(x: left, y: capsuleY + (h - 34) / 2, width: 34, height: 34)
+        floatingMore.frame = CGRect(x: right - 34, y: capsuleY + (h - 34) / 2, width: 34, height: 34)
+        floatingMoreButton.frame = floatingMore.bounds
         let sr = smallRing.side
         smallRing.frame = CGRect(x: (34 - sr) / 2, y: (34 - sr) / 2, width: sr, height: sr)
 

@@ -1391,7 +1391,7 @@ extension ArticleReaderController: ArticleReaderChromeDelegate, UIPopoverPresent
     func chromeMoreMenu() -> UIMenu {
         let protected = readerProtected
         var top: [UIMenuElement] = []
-        let share = UIAction(title: "Share", image: ArticleIcons.image("ic_share_up", system: "square.and.arrow.up"),
+        let share = UIAction(title: "Share", image: ArticleIcons.image("ic_share_up_line", system: "square.and.arrow.up"),
                              attributes: protected ? [.disabled] : []) { [weak self] _ in self?.share() }
         let copy = UIAction(title: "Copy link", image: ArticleIcons.image("ic_link_copy", system: "link"),
                             attributes: protected ? [.disabled] : []) { [weak self] _ in self?.copyLink() }
@@ -1546,7 +1546,7 @@ extension ArticleReaderController: ArticleReaderCellHost {
             UIPasteboard.general.string = url
             self?.chrome.showToast("Link copied")
         }
-        let share = UIAction(title: "Share", image: ArticleIcons.image("ic_share_up", system: "square.and.arrow.up"),
+        let share = UIAction(title: "Share", image: ArticleIcons.image("ic_share_up_line", system: "square.and.arrow.up"),
                              attributes: protected ? [.disabled] : []) { [weak self] _ in
             self?.presentShare([Self.shareItem(url)], from: self?.view)
         }
@@ -1568,7 +1568,7 @@ extension ArticleReaderController: ArticleReaderCellHost {
             })
         }
         // Mockup step 9: "Copy | Quote in chat | Share".
-        ours.append(UIAction(title: "Share", image: ArticleIcons.image("ic_share_up", system: "square.and.arrow.up")) { [weak self] _ in
+        ours.append(UIAction(title: "Share", image: ArticleIcons.image("ic_share_up_line", system: "square.and.arrow.up")) { [weak self] _ in
             guard let self else { return }
             self.presentShare(["\u{201C}\(text)\u{201D}\n\n\(self.postLink)"], from: self.view)
         })
@@ -1669,7 +1669,7 @@ extension ArticleReaderController: ArticleReaderCellHost {
                 self?.chrome.showToast("Copied")
             }
         }
-        let share = UIAction(title: "Share", image: ArticleIcons.image("ic_share_up", system: "square.and.arrow.up"),
+        let share = UIAction(title: "Share", image: ArticleIcons.image("ic_share_up_line", system: "square.and.arrow.up"),
                              attributes: protected ? [.disabled] : []) { [weak self] _ in
             Task {
                 guard let image = await ArticleMedia.shared.image(ref: ref, maxPixel: 2560) else { return }
