@@ -72,6 +72,21 @@ enum NewsListRow: Hashable {
     private let shutter = UIView()
     /// The floating avatars of Expanded (one per run of same-channel posts), above the rows.
     private let avatarLayer = UIView()
+    /// ⛔ THE TOP BAR'S BLUR IS OURS, FROM THE FIRST POINT OF SCROLL (owner 2026-12-03, build 1303:
+    /// "first second when story is going up, not using blur, and when list posts reach up, after
+    /// that starting blur"). The system top edge effect draws only where it finds UIKit elements
+    /// under the bar: the post cells have them, the Friends heading and story strip are one SwiftUI
+    /// hosting view on the list (`host`), so they ran sharp under the bar until the first post
+    /// arrived and the band then switched on. The chat list hit the same wall and draws its own band
+    /// (`ChatListTableController.headerBand`); this is that band, same edge and strength, over the
+    /// whole list (strip, search header, rows, skeleton), shown as soon as anything passes under the
+    /// bar. The system top edge stays off so the two never stack.
+    private let headerBand: HeaderBlurBandView = {
+        let v = HeaderBlurBandView()
+        v.edgeSize = ChatListTableController.headerBandEdge
+        v.plainAlpha = 0.62   // the chat list's strength (owner 2026-12-01)
+        return v
+    }()
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
 
     // MARK: Rows
@@ -311,6 +326,9 @@ enum NewsListRow: Hashable {
         cv.register(NewsInterestsCell.self, forCellWithReuseIdentifier: NewsInterestsCell.reuseId)
         cv.register(NewsHiddenCell.self, forCellWithReuseIdentifier: NewsHiddenCell.reuse)
         view.addSubview(cv)
+        // Over the list, under the drop, the pill and the shutter (added after it); no touches.
+        cv.topEdgeEffect.isHidden = true
+        view.addSubview(headerBand)
 
         // The top content: one long-lived hosting view on the collection view, above the feed.
         host.safeAreaRegions = []
@@ -1972,6 +1990,8 @@ enum NewsListRow: Hashable {
             snap.tag = NewsMorphRender.overlayTag
             snap.isUserInteractionEnabled = false
             view.insertSubview(snap, aboveSubview: cv)
+            // The picture holds the rows under the bar: the band stays over it.
+            view.insertSubview(headerBand, aboveSubview: snap)
             overlay = snap
             // Taken at the pinch's current scale (it is in the picture): `setPinchScale` scales it on
             // from there about the same centre, so it does not freeze while the live rows move.
@@ -2662,6 +2682,27 @@ enum NewsListRow: Hashable {
         layoutFreshBlock()
         layoutPill()
         layoutDrop()
+        updateHeaderBand()
+    }
+
+    /// How far below the bar the band reaches (the chat list's `headerBandTail`).
+    private static let headerBandTail: CGFloat = 36
+
+    /// The band from the top of the screen to `headerBandTail` under the bar's bottom (the search
+    /// field's, folded or open; a pull's hold is not the bar), shown the moment the list's top passes
+    /// under that edge, whatever is there: strip, search header, skeleton or a post. At rest at the
+    /// top and while a pull is out it is clear. Called with the rest of the chrome on every scroll,
+    /// inset change and layout; it writes the frame only when it changed and fades only on a crossing.
+    private func updateHeaderBand() {
+        let cv = collectionView
+        // The page can switch the system edge back on when it re-ties its bar; never two at once.
+        if !cv.topEdgeEffect.isHidden { cv.topEdgeEffect.isHidden = true }
+        let barBottom = cv.frame.minY + cv.adjustedContentInset.top - hold
+        let frame = CGRect(x: 0, y: 0, width: view.bounds.width,
+                           height: max(0, barBottom + Self.headerBandTail).rounded())
+        if headerBand.frame != frame { headerBand.frame = frame }
+        let underBar = cv.contentOffset.y + cv.adjustedContentInset.top - hold > 0.5
+        headerBand.setShown(underBar, animated: cv.window != nil)
     }
 
     /// 8 pt under the header's current bottom edge, every frame (it rides the folding search field,
