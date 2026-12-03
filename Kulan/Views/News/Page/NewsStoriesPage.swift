@@ -63,6 +63,8 @@ struct NewsStoriesPage: View {
                                   // SPEC 6.3 [M30]: the accent dot after "Added" while Added has unread.
                                   showsUnreadDot: NewsAddedStore.shared.hasUnread,
                                   onTap: { tapped in segmentTapped(tapped) })
+                // The panel's "New" for News (owner 2026-12-03): the "news" badge spot, on the corner.
+                .newBadgeCorner("news")
                 // Search shows its own results: the island is dimmed and read as dimmed until it ends.
                 .opacity(query.isEmpty ? 1 : 0.5)
                 .disabled(!query.isEmpty)

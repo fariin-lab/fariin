@@ -125,5 +125,8 @@ enum NewBadgeSpots {
         "chatMenu.info": Spot(title: "Info", place: "Chat > message long-press menu"),
         "chatMenu.pin": Spot(title: "Pin / Unpin", place: "Chat > message long-press menu"),
         "chatMenu.report": Spot(title: "Report", place: "Chat > message long-press menu"),
+        // Feature rollout doors (owner 2026-12-03, FeatureRollout.swift).
+        "news": Spot(title: "News feed", place: "Stories page > \"For you | Added\" switch"),
+        "articles.write": Spot(title: "Write an article", place: "Channel > attach sheet > Article tile (admins)"),
     ]
 }

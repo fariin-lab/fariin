@@ -79,9 +79,11 @@ enum AppFeatures {
 
 /// Who may see the article WRITER doors in a channel (SPEC.md 0.1-12, R7). Every door asks here.
 enum ArticleFeature {
-    /// `articles` on for everyone, or this channel on the owner's test list. Live.
+    /// `articles` on for everyone, or this channel on the owner's test list, or the panel's rollout
+    /// (owner 2026-12-03, `config/features.rollout.articles`) lets this account write. Live.
     @MainActor static func writerOn(cid: String) -> Bool {
         AppFeatures.articles || LiveFeatures.shared.articlesChannels.contains(cid)
+            || FeatureRollout.isOnForMe(.articles)
     }
 
     /// The writer doors for me in this conversation: a channel, I am one of its admins (channel

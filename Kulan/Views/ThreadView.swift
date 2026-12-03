@@ -9207,7 +9207,7 @@ struct ThreadView: View {
                     // Write an article (2026-12-01, SPEC 4.3.2): channel admins only. Opens once the
                     // sheet is down, like the other tiles.
                     if showsArticleTile {
-                        attachTile(articleTileIcon, "Article", badge: "attach.article") {
+                        attachTile(articleTileIcon, "Article", badge: "attach.article", badge2: "articles.write") {
                             ArticleEntry.openWriter(.init(cid: cid, kind: .start, source: nil),
                                                     say: { showJumpToast($0) })
                         }
@@ -9441,6 +9441,7 @@ struct ThreadView: View {
     }
 
     private func attachTile(_ icon: String, _ label: String, closesSheet: Bool = true, badge: String? = nil,
+                            badge2: String? = nil,
                             _ action: @escaping () -> Void) -> some View {
         Button {
             // While editing, GIF / Files / Location / Poll would send something new: the sheet goes
@@ -9485,6 +9486,7 @@ struct ThreadView: View {
             }
             .frame(width: attachTileWidth, height: Self.attachBarHeight - 8)
             .newBadgeCorner(badge)
+            .newBadgeCorner(badge2)   // a second spot on the same tile (Article: "articles.write")
             .contentShape(Capsule())
         }
         // The app's own press feel, rather than nothing at all — same style the story editor's

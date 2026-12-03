@@ -202,6 +202,7 @@ final class PlusStore {
         serverPlus = false
         if visible { visible = false }
         if isPlus { isPlus = false }
+        FeatureRollout.plusChanged(false)
         if until != nil { until = nil }
         if !features.isEmpty { features = [:] }
         if pinnedChats != nil { pinnedChats = nil }
@@ -481,6 +482,7 @@ final class PlusStore {
             }
         }
         if isPlus != now { isPlus = now }
+        FeatureRollout.plusChanged(now)
     }
 
     // MARK: - plusBadges

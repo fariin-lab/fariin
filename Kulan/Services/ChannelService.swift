@@ -481,8 +481,7 @@ final class ChannelFollows {
     /// every reader of `conversations` can ask it; reading `LiveFeatures` makes an observing view
     /// redraw when the flag moves.
     var newsSplitOn: Bool {
-        NewsFeature.isOn(uid: uid ?? Auth.auth().currentUser?.uid, users: LiveFeatures.shared.newsFeedUsers,
-                         off: LiveFeatures.shared.newsFeedOff)
+        NewsFeature.rolledOut(uid: uid ?? Auth.auth().currentUser?.uid)
     }
     /// A light follow (in News, not in Chats), whatever the flag says. The channel bars and News ask this.
     func isNewsOnly(_ cid: String) -> Bool { entries[cid]?.news == true }

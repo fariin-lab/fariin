@@ -91,6 +91,10 @@ final class RemoteFeatures {
                 let newsOff = (snap.data()?["newsFeedOff"] as? Bool) == true
                 UserDefaults.standard.set(Array(newsUsers), forKey: "remoteFeatures.newsFeedUsers.v1")
                 UserDefaults.standard.set(newsOff, forKey: "remoteFeatures.newsFeedOff.v1")
+                // Feature rollouts (owner 2026-12-03, FeatureRollout.swift). Plain values only reach
+                // UserDefaults; a malformed entry is dropped by the parse.
+                let rollout = FeatureRollout.parse(snap.data()?["rollout"])
+                UserDefaults.standard.set(FeatureRollout.stored(rollout), forKey: FeatureRollout.storeKey)
                 DispatchQueue.main.async {
                     LiveFeatures.shared.values = out
                     LiveFeatures.shared.memberCloud = cloud
@@ -108,6 +112,7 @@ final class RemoteFeatures {
                     let newsWasOn = ChannelFollows.shared.newsSplitOn
                     if LiveFeatures.shared.newsFeedUsers != newsUsers { LiveFeatures.shared.newsFeedUsers = newsUsers }
                     if LiveFeatures.shared.newsFeedOff != newsOff { LiveFeatures.shared.newsFeedOff = newsOff }
+                    if LiveFeatures.shared.rollout != rollout { LiveFeatures.shared.rollout = rollout }
                     if ChannelFollows.shared.newsSplitOn != newsWasOn { ChannelFollows.shared.newsGateChanged() }
                 }
             }
@@ -167,6 +172,13 @@ final class RemoteFeatures {
     var newsFeedUsers: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.newsFeedUsers.v1") ?? [])
     /// The News kill switch (`config/features.newsFeedOff`): true = off for everyone, testers too.
     var newsFeedOff: Bool = UserDefaults.standard.bool(forKey: "remoteFeatures.newsFeedOff.v1")
+    /// The panel's feature rollouts (owner 2026-12-03, `config/features.rollout`), key -> rule; see
+    /// `FeatureRollout`. A feature without a rule here falls back to its older switch.
+    var rollout: [String: RolloutRule] =
+        FeatureRollout.parse(UserDefaults.standard.dictionary(forKey: FeatureRollout.storeKey))
+    /// My own Plus, copied from `PlusStore.isPlus` so the rollout's Plus filter can be read off the
+    /// main actor (ChannelFollows asks from any thread).
+    var myPlus = false
     /// The live switches as getAppConfig resolved them for this account (2026-11-13 flags); set by
     /// ConfigClient. Read through `bool(_:)`, which falls back to `values` (config/features).
     var config: [String: Bool] = ConfigClient.shared.liveBools()
