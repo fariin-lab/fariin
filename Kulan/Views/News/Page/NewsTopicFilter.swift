@@ -55,18 +55,28 @@ enum NewsTopicFilter {
     }
 
     /// The list after a tap on `key`'s row (nil = "All topics": every topic on again), or nil when the
-    /// tap changes nothing: All while all are on already, or the last topic still on.
+    /// tap changes nothing: All while all are on already, the last topic still on, or `excludedMax`
+    /// topics off already. Keys of topics the latest list no longer has are dropped first, so they
+    /// never use up room under the cap.
     static func toggled(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) -> [NewsTopicKey]? {
         guard let key else { return excluded.isEmpty ? nil : [] }
-        if let i = excluded.firstIndex(of: key) {
-            var out = excluded
+        let current = excluded.filter { k in topics.contains(where: { $0.key == k }) }
+        if let i = current.firstIndex(of: key) {
+            var out = current
             out.remove(at: i)
             return out
         }
         guard topics.contains(where: { $0.key == key }) else { return nil }
-        let on = topics.filter { !excluded.contains($0.key) }.count
-        guard on > 1 else { return nil }
-        return excluded + [key]
+        let on = topics.filter { !current.contains($0.key) }.count
+        guard on > 1, !isAtCap(key, topics: topics, excluded: excluded) else { return nil }
+        return current + [key]
+    }
+
+    /// `key` is on and may not be turned off because `excludedMax` current topics are off already.
+    static func isAtCap(_ key: NewsTopicKey, topics: [NewsTopic], excluded: [NewsTopicKey]) -> Bool {
+        guard !excluded.contains(key) else { return false }
+        let off = Set(excluded).filter { k in topics.contains(where: { $0.key == k }) }.count
+        return off >= excludedMax
     }
 
     /// The row the tap may not turn off (the only topic still on), so the sheet can say so.
@@ -192,8 +202,10 @@ struct NewsTopicPill: View {
 
     private func tap(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) {
         guard let next = NewsTopicFilter.toggled(key, topics: topics, excluded: excluded) else {
-            // The last topic on: it stays, and the phone says no. "All topics" while all are on: nothing.
-            if let key, NewsTopicFilter.isLastOn(key, topics: topics, excluded: excluded) {
+            // The last topic on, or the most topics off already: it stays, and the phone says no.
+            // "All topics" while all are on: nothing.
+            if let key, NewsTopicFilter.isLastOn(key, topics: topics, excluded: excluded)
+                || NewsTopicFilter.isAtCap(key, topics: topics, excluded: excluded) {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
             return
@@ -205,6 +217,9 @@ struct NewsTopicPill: View {
     private func hint(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) -> String {
         guard let key else { return "Shows every topic" }
         if NewsTopicFilter.isLastOn(key, topics: topics, excluded: excluded) { return "At least one topic stays on" }
+        if NewsTopicFilter.isAtCap(key, topics: topics, excluded: excluded) {
+            return "At most \(NewsTopicFilter.excludedMax) topics can be off"
+        }
         return excluded.contains(key) ? "Shows this topic's posts" : "Leaves this topic's posts out"
     }
 

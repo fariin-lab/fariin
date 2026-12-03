@@ -19,6 +19,8 @@ import Observation
     /// The topics turned off changed and the server has the list (Filter Topics, 2026-12-03): the list
     /// lands what is running, as for a topic switch, and For you starts over at the top.
     @ObservationIgnored var refilterForYou: () -> Void = {}
+    /// A short plain toast over the list (News's one toast, above the tab bar), for the page's words.
+    @ObservationIgnored var showToast: (String) -> Void = { _ in }
     /// True while the segment shutter runs; the page disables the mode button. Only the list sets it.
     private(set) var isTransitioning: Bool = false
 

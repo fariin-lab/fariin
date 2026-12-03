@@ -46,6 +46,17 @@ import UIKit
         return host.window ?? host
     }
 
+    /// While true the toast's clock stands still (the page's search cover sits over the list and its
+    /// toast, so Undo can be neither seen nor tapped). Let go, the toast gets its whole time again.
+    private static var held = false
+
+    static func setHeld(_ h: Bool) {
+        guard h != held else { return }
+        held = h
+        guard let t = current, !t.done else { return }
+        if h { t.generation += 1 } else { t.startClock() }
+    }
+
     /// Takes the current toast away (its `onExpire` runs).
     static func dismissCurrent(animated: Bool = true) {
         current?.finish(expired: true, animated: animated)
@@ -59,6 +70,7 @@ import UIKit
     private var onExpire: (() -> Void)?
     private var done = false
     private var generation = 0
+    private var shownFor: TimeInterval = 0
     /// Extra room above the bottom safe area (a channel's bar sits there).
     private var lift: CGFloat = 0
     /// 40 pt at the default text size, taller with Dynamic Type (review fix).
@@ -116,8 +128,14 @@ import UIKit
             self.alpha = 1
             self.transform = .identity
         }
+        shownFor = duration
+        if !Self.held { startClock() }
+    }
+
+    private func startClock() {
         generation += 1
         let g = generation
+        let duration = shownFor
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
             guard let self, self.generation == g else { return }
