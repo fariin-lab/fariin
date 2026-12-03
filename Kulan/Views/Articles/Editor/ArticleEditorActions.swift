@@ -699,9 +699,6 @@ extension ArticleEditorController {
         model.onPreview = { [weak self] in
             self?.dismiss(animated: true) { self?.showPreview() }
         }
-        model.onOutline = { [weak self] in
-            self?.dismiss(animated: true) { self?.showOutline() }
-        }
         model.onInfo = { [weak self] in
             self?.dismiss(animated: true) { self?.showInfo() }
         }

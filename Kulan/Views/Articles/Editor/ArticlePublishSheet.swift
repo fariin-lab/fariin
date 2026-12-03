@@ -4,7 +4,7 @@ import Observation
 
 // THE PUBLISH SHEET (SPEC.md 4.3.10), owner's design A 2026-12-02: one grouped column (iOS settings
 // style) with the article row (cover thumbnail, title, channel and read time), the summary, the
-// options (Send Without Sound, Preview, Outline, Article Info) and Delete Draft, and ONE big
+// options (Preview, Article Info) and Delete Draft, and ONE big
 // "Publish to <channel>" button pinned at the bottom. Every control is in Fariin blue, never the
 // channel's accent (owner). When Publish can't go yet the button is grey and the reason is the red
 // line under it; errors are the same line, and a problem in one block has "Show", which jumps to it.
@@ -47,7 +47,6 @@ import Observation
     var onAddCover: (() -> Void)?
     /// The items that left the top bar (11.3): Preview, Outline, Article info, Delete draft.
     var onPreview: (() -> Void)?
-    var onOutline: (() -> Void)?
     var onInfo: (() -> Void)?
     var onDelete: (() -> Void)?
 
@@ -248,12 +247,9 @@ struct ArticlePublishSheet: View {
 
     private var optionsSection: some View {
         Section {
-            if !model.isUpdate {
-                // The system green switch (HIG), not the blue: a switch's "on" is green in iOS.
-                Toggle("Send Without Sound", isOn: $model.silent)
-            }
+            // No "Send Without Sound" switch and no Outline row (owner 2026-12-03): silent send lives
+            // on the composer's send button, so Publish always goes with sound (model.silent stays false).
             chevronRow("Preview") { model.onPreview?() }
-            chevronRow("Outline") { model.onOutline?() }
             chevronRow("Article Info") { model.onInfo?() }
         } footer: {
             if model.isUpdate {
@@ -265,12 +261,14 @@ struct ArticlePublishSheet: View {
     private func chevronRow(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
+                // Explicit label colours: inside a Button, .primary/.tertiary resolve against the tint
+                // (that made these rows blue). Settings-style: label text, tertiaryLabel chevron.
                 Text(title)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color(uiColor: .label))
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
             }
             .contentShape(Rectangle())
         }

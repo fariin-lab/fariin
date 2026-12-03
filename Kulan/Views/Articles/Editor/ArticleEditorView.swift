@@ -196,7 +196,7 @@ struct ArticleEditorView: UIViewControllerRepresentable {
 // MARK: - Preview (used until the reader lane sets ArticleEditorHooks.makePreview)
 
 /// A plain preview of the local document: title, body with the shared styling, pictures inline,
-/// and a glass "Preview" banner with "Back to editing".
+/// a round glass back button top left and a small centred "Preview" title.
 final class ArticlePreviewController: UIViewController {
     private let doc: ArticleDoc
     private let theme: ArticleTheme
@@ -226,22 +226,32 @@ final class ArticlePreviewController: UIViewController {
         textView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(textView)
 
-        let banner = ArticleEditorUI.pill([
-            ArticleEditorUI.textButton("Preview", size: 15, weight: .semibold, color: .secondaryLabel) {},
-            ArticleEditorUI.textButton("Back to editing", size: 15, weight: .semibold, color: theme.accent) { [weak self] in
-                self?.dismiss(animated: true)
-            },
-        ])
-        banner.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(banner)
+        // iOS-native round glass back button top left (owner 2026-12-03), not a capsule bar.
+        let back = ArticleReaderChrome.circleButton()
+        back.configuration?.image = ArticleIcons.image("ic_back", system: "chevron.left", size: 17, weight: .semibold)
+        back.accessibilityLabel = "Back"
+        back.tintColor = .label
+        back.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .primaryActionTriggered)
+        back.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(back)
+        let caption = UILabel()
+        caption.text = "Preview"
+        caption.font = .systemFont(ofSize: 15, weight: .semibold)
+        caption.textColor = .secondaryLabel
+        caption.accessibilityTraits = .header
+        caption.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(caption)
         NSLayoutConstraint.activate([
             textView.topAnchor.constraint(equalTo: view.topAnchor),
             textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            banner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            banner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            banner.heightAnchor.constraint(equalToConstant: 40),
+            back.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            back.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            back.widthAnchor.constraint(equalToConstant: 44),
+            back.heightAnchor.constraint(equalToConstant: 44),
+            caption.centerYAnchor.constraint(equalTo: back.centerYAnchor),
+            caption.centerXAnchor.constraint(equalTo: view.centerXAnchor),
         ])
         rebuild()
         Task { @MainActor [weak self] in
