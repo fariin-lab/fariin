@@ -63,7 +63,9 @@ final class ArticlePickerBridge: NSObject, PHPickerViewControllerDelegate, UIIma
     }
 
     /// The camera frame drawn upright at the upload size, as JPEG (still re-encoded by `prepare`).
-    private static func cameraJPEG(_ photo: UIImage) -> Data? {
+    /// `nonisolated`: called from a detached task; the UIKit delegate conformances make this class
+    /// main actor, which would otherwise make this an actor hop the detached closure cannot do.
+    nonisolated private static func cameraJPEG(_ photo: UIImage) -> Data? {
         let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
         let longSide = max(px.width, px.height)
         guard longSide > 0 else { return nil }
