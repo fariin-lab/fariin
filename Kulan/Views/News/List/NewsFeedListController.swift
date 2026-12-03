@@ -3377,6 +3377,8 @@ enum NewsListRow: Hashable {
               pullPhase == .idle, !holdChanges else { return false }
         dropTop = NewsPullMath.restTop - NewsPullMath.hold
         startPull()
+        // No finger started it: the next real pull must not wait for a lift that never comes.
+        if !collectionView.isTracking { pullGate.lifted() }
         return true
     }
 
@@ -3490,7 +3492,9 @@ enum NewsListRow: Hashable {
         let cv = collectionView
         let g = NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: cv.adjustedContentInset.top - hold)
         let atRest = !cv.isTracking && !cv.isDecelerating
-        guard atRest || g <= 0.5 else { return }
+        // Never under a finger, even scrolled into the list: the bar reads the inset change as a
+        // scroll and can fold the field under the finger. It goes on the next free frame.
+        guard atRest || (g <= 0.5 && !cv.isTracking) else { return }
         releaseDone = min(1, releaseDone + CGFloat(dt / NewsMotion.retract))
         let h = releaseDone >= 1 ? 0 : releaseFrom * (1 - NewsPullMath.smoothstep(releaseDone))
         setHold(h, glide: atRest && g > h)
@@ -3507,6 +3511,8 @@ enum NewsListRow: Hashable {
         if collectionView.window != nil, !coveredByPush {
             if pullOutcome == .failed {
                 NewsUndoToast.show(in: view, text: "Couldn't refresh. Check your connection.")
+                // One toast: a plain store toast that raced the 12 s deadline is not shown on top.
+                if let t = NewsForYouStore.shared.toast, t.actionTitle == nil { shownToastId = t.id }
             }
             showStoreToast()
         }

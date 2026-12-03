@@ -61,8 +61,6 @@ struct NewsToast: Identifiable, Equatable {
     static let channelFadeMax = 8
     static let panelStay: Double = 1.7
     static let toastSeconds: Double = 5
-    /// A pull's call gives up sooner than an open's: the list's drop stops at 12 s anyway.
-    static let pullCallTimeout: TimeInterval = 12
 
     var items: [NewsItem] = []
     var didLoadSnapshot = false
@@ -342,6 +340,7 @@ struct NewsToast: Identifiable, Equatable {
         let ep = epoch
         let fg = feedGen
         let asked = topic
+        let startedAt = Date()
         isRefreshing = true
         if first { firstLoadFailed = false }
         if reason != .open {
@@ -359,9 +358,11 @@ struct NewsToast: Identifiable, Equatable {
         for attempt in 0..<2 {
             do {
                 // A chip keeps no disk copy: its first page is always a restore (its recent posts again).
+                // ⛔ The pull keeps the full 60 s too: the server marks a refresh's posts served (and
+                // moves its pool mark) when it answers, so an answer the phone gave up on is gone from
+                // every later refresh. The drop stops at 12 s on its own; a late answer still goes in.
                 page = try await NewsAPI.forYou(refresh: !first, restore: first && (!hadCache || asked != nil),
-                                                limit: NewsForYouStore.pageSize, topic: asked,
-                                                timeout: reason == .pull ? NewsForYouStore.pullCallTimeout : 60)
+                                                limit: NewsForYouStore.pageSize, topic: asked)
                 failure = nil
             } catch {
                 failure = NewsError(error)
@@ -402,7 +403,7 @@ struct NewsToast: Identifiable, Equatable {
             caughtUp = false
             exhausted = true
             publish()
-            if reason == .pull { show(NewsToast(text: "No new posts right now")) }
+            if reason == .pull, pullDropStillOut(since: startedAt) { show(NewsToast(text: "No new posts right now")) }
             return .nothing
         }
         fallbackActive = false
@@ -421,10 +422,16 @@ struct NewsToast: Identifiable, Equatable {
         // Refresh"). The server's pick came back empty (channels not tagged yet, or every listed
         // channel is the reader's own): the phone fills For you itself (`fillFallback`).
         if postCount == 0, asked == nil { await fillFallback(me, ep) }
-        if reason == .pull, r.added == 0, !fallbackActive {
+        if reason == .pull, r.added == 0, !fallbackActive, pullDropStillOut(since: startedAt) {
             show(NewsToast(text: "No new posts right now"))
         }
         return r.added > 0 ? .posts(r.added) : .nothing
+    }
+
+    /// A pull's answer that comes after the list's drop gave up (12 s, "Couldn't refresh") says
+    /// nothing more: no "No new posts right now" on top of that toast.
+    private func pullDropStillOut(since start: Date) -> Bool {
+        Date().timeIntervalSince(start) < NewsForYouStore.pullCallTimeout - 0.25
     }
 
     nonisolated static func isPost(_ item: NewsItem) -> Bool {
