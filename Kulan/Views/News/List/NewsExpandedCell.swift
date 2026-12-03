@@ -12,6 +12,9 @@ import UIKit
 final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     static let reuse = "NewsExpandedCell"
 
+    /// What the swipe moves (2026-12-03 fix): the cell's own layout rewrites `contentView.frame`, which
+    /// cancelled a transform set on `contentView`, so the text stayed put while the action slid.
+    private let slide = UIView()
     private let root = UIView()
     private let shield = NewsCaptureShield()
     private let nameLabel = UILabel()
@@ -61,8 +64,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     /// The gallery moved (the floating avatar follows it).
     var onGalleryScroll: (() -> Void)?
     /// Stage 3/4: the For you swipe, made once per cell by the list and kept for the cell's life. It
-    /// moves `contentView` (clear), so the row's fades and the Undo rise go on `motionView` inside it.
+    /// moves `swipeContent` (clear), so the row's fades and the Undo rise go on `motionView` inside it.
     var swipe: NewsSwipeController?
+    /// The view the swipe moves: the whole row (secure canvas included), never `contentView`.
+    var swipeContent: UIView { slide }
     var motionView: UIView { root }
     var separatorView: UIView { separator }
 
@@ -88,7 +93,9 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
         root.backgroundColor = .clear
-        contentView.addSubview(root)
+        slide.backgroundColor = .clear
+        contentView.addSubview(slide)
+        slide.addSubview(root)
 
         let m = NewsExpandedMetrics.self
         nameLabel.font = m.nameFont
@@ -240,7 +247,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         self.shape = shape
         self.unread = unread
         self.separatorFull = separatorFull
-        shield.set(protected, root: root, host: contentView)
+        shield.set(protected, root: root, host: slide)
 
         nameLabel.text = post.channel.title
         nameLabel.textColor = .label   // owner 2026-12-03: one colour, white in dark, black in light
@@ -484,7 +491,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        shield.layout(root: root, host: contentView)
+        // Bounds and centre, never frame: the swipe moves `slide` by its transform.
+        let cb = contentView.bounds
+        slide.bounds = CGRect(origin: .zero, size: cb.size)
+        slide.center = CGPoint(x: cb.midX, y: cb.midY)
+        shield.layout(root: root, host: slide)
         let w = root.bounds.width
         let m = NewsExpandedMetrics.self
         let line = shape.channelLine

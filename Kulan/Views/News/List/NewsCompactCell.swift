@@ -9,6 +9,9 @@ import UIKit
 final class NewsCompactCell: UICollectionViewCell {
     static let reuse = "NewsCompactCell"
 
+    /// What the swipe moves (2026-12-03 fix): the cell's own layout rewrites `contentView.frame`, which
+    /// cancelled a transform set on `contentView`, so the text stayed put while the action slid.
+    private let slide = UIView()
     private let root = UIView()
     private let shield = NewsCaptureShield()
     private let unreadDot = UIView()
@@ -31,10 +34,12 @@ final class NewsCompactCell: UICollectionViewCell {
 
     private(set) var post: NewsPost?
     /// Stage 3/4: the For you swipe, made once per cell by the list and kept for the cell's life. It
-    /// moves `contentView` (clear), so the row's fades and the Undo rise go on `motionView` inside it.
+    /// moves `swipeContent` (clear), so the row's fades and the Undo rise go on `motionView` inside it.
     var swipe: NewsSwipeController?
+    /// The view the swipe moves: the whole row (secure canvas included), never `contentView`.
+    var swipeContent: UIView { slide }
     /// The view the hidden-panel fade, the leaving fade and the Undo return animate (inside the swipe's
-    /// moving `contentView`, never `contentView` itself).
+    /// moving `swipeContent`, never that view itself).
     var motionView: UIView { root }
     var separatorView: UIView { separator }
     private var lines = 1
@@ -52,7 +57,9 @@ final class NewsCompactCell: UICollectionViewCell {
         contentView.backgroundColor = .clear
         backgroundColor = .clear
         root.backgroundColor = .clear
-        contentView.addSubview(root)
+        slide.backgroundColor = .clear
+        contentView.addSubview(slide)
+        slide.addSubview(root)
 
         highlight.backgroundColor = .tertiarySystemFill
         highlight.alpha = 0
@@ -196,7 +203,7 @@ final class NewsCompactCell: UICollectionViewCell {
         unreadDot.isHidden = !unread
         viewsLine.set(views: post.views, reaction: reaction)
         viewsSpoken = NewsViewsLineMetrics.spoken(views: post.views, reaction: reaction)
-        shield.set(protected, root: root, host: contentView)
+        shield.set(protected, root: root, host: slide)
 
         let rtl = NewsCompactText.isRightToLeft(display)
         bodyLabel.attributedText = NSAttributedString(
@@ -295,7 +302,11 @@ final class NewsCompactCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        shield.layout(root: root, host: contentView)
+        // Bounds and centre, never frame: the swipe moves `slide` by its transform.
+        let cb = contentView.bounds
+        slide.bounds = CGRect(origin: .zero, size: cb.size)
+        slide.center = CGPoint(x: cb.midX, y: cb.midY)
+        shield.layout(root: root, host: slide)
         let w = root.bounds.width
         highlight.frame = root.bounds
         guard let post else { return }
@@ -333,6 +344,13 @@ final class NewsCompactCell: UICollectionViewCell {
     // already filters a scroll that starts under the finger. A second delay here put the plate at about
     // 0.23 s, so the plate shows at once. A tap shorter than the wait still gets highlighted-then-not
     // from the collection view, which reads as one flash.
+
+    /// The swipe moved the row: the press highlight goes at once, not over 0.4 s.
+    func endPressHighlight() {
+        guard highlight.alpha != 0 || highlight.layer.animationKeys() != nil else { return }
+        highlight.layer.removeAllAnimations()
+        highlight.alpha = 0
+    }
 
     override var isHighlighted: Bool {
         didSet {

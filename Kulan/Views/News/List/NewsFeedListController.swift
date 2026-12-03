@@ -1105,7 +1105,7 @@ enum NewsListRow: Hashable {
     private func wireTouch<C: UICollectionViewCell & NewsSwipeRow>(_ c: C, id: String) {
         if c.swipe == nil {
             let sw = NewsSwipeController(
-                host: c, content: c.contentView, separator: c.separatorView,
+                host: c, content: c.swipeContent, separator: c.separatorView,
                 onInteresting: { [weak c] in
                     guard let p = c?.post else { return }
                     let store = NewsForYouStore.shared
@@ -1123,7 +1123,10 @@ enum NewsListRow: Hashable {
                     return true
                 })
             // The floating avatar rides the row's offset (SPEC 8.3 [M55]).
-            sw.offsetChanged = { [weak self] _ in self?.updateFloatingAvatars() }
+            sw.offsetChanged = { [weak self, weak c] x in
+                if abs(x) > 0.5 { c?.endPressHighlight() }
+                self?.updateFloatingAvatars()
+            }
             c.swipe = sw
         }
         c.swipe?.isEnabled = surface == .feed
@@ -2896,7 +2899,7 @@ enum NewsListRow: Hashable {
                 guard let f = layout.frame(atItem: i), f.maxY > y else { continue }
                 if let c = cv.cellForItem(at: IndexPath(item: i, section: 0)) as? NewsExpandedCell {
                     // Pushed by the gallery under it, and carried by that row's swipe (SPEC 8.3 [M55]).
-                    dx = c.avatarPush(avatarTop: y - f.minY) + c.contentView.transform.tx
+                    dx = c.avatarPush(avatarTop: y - f.minY) + c.swipeContent.transform.tx
                 }
                 break
             }
