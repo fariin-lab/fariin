@@ -270,6 +270,10 @@ enum ArticleDraftStore {
     private var localWriteTask: Task<Void, Never>?
     private var serverSaveTask: Task<Void, Never>?
     private var saving = false
+    /// A Publish or Update call is out. No draft save, and no ART_GONE restore, may run meanwhile:
+    /// the publish deletes the server draft, so a save landing after it answers ART_GONE, and the
+    /// restore made a new server draft (a ghost copy of the article) under a new aid.
+    private var sending = false
     private var saveAgain = false
     private var retryDelay: Double = 5
     private var creating: Task<String?, Never>?
@@ -504,14 +508,19 @@ enum ArticleDraftStore {
         guard local.mode == .new else { throw ArticleError(reason: .stale) }
         let (aid, wire) = try await prepareSend(mode: .publish)
         let opId = opIdFor(wire)
+        sending = true
         do {
             let rev = try await ArticleService.publish(cid: cid, aid: aid, drev: local.drev ?? 1, opId: opId, doc: wire, silent: silent)
+            sending = false
             finishSent()
             return rev
-        } catch let e as ArticleError {
+        } catch {
+            sending = false
+            let e = ArticleError(error)
             // As submitUpdate: stale raises the conflict, gone restores, notAdmin turns read only.
             // A refusal without a reason (offline, server hiccup) leaves the saved status alone.
             if e.reason != nil { handleFlowError(e) }
+            resumeAfterSend()
             throw e
         }
     }
@@ -521,14 +530,24 @@ enum ArticleDraftStore {
         guard local.mode == .edit else { throw ArticleError(reason: .stale) }
         let (aid, wire) = try await prepareSend(mode: .publish)
         let opId = opIdFor(wire)
+        sending = true
         do {
             let rev = try await ArticleService.update(cid: cid, aid: aid, drev: local.drev ?? 1, opId: opId, doc: wire, force: force)
+            sending = false
             finishSent()
             return rev
-        } catch let e as ArticleError {
+        } catch {
+            sending = false
+            let e = ArticleError(error)
             handleFlowError(e)
+            resumeAfterSend()
             throw e
         }
+    }
+
+    /// The send failed: changes typed while it was out (or a save it held back) go to the server now.
+    private func resumeAfterSend() {
+        if local.dirty { scheduleServerSave() }
     }
 
     /// Deletes this draft (server copy, phone copy, and its pictures). Discards changes in edit mode.
@@ -755,7 +774,8 @@ enum ArticleDraftStore {
     }
 
     private func saveToServer() async {
-        guard let aid = local.aid, !readOnly, !deleted, conflict == nil, local.dirty else { return }
+        // While Publish/Update is out the draft stays dirty; resumeAfterSend saves it if the send fails.
+        guard let aid = local.aid, !readOnly, !deleted, !sending, conflict == nil, local.dirty else { return }
         if saving { saveAgain = true; return }
         saving = true
         defer {
@@ -819,7 +839,9 @@ enum ArticleDraftStore {
     }
 
     private func handleFlowError(_ e: ArticleError) {
-        guard !deleted else { return }
+        // While Publish/Update is out, a side call (an upload's slot) hearing ART_GONE only means the
+        // publish took the draft: its own answer decides (publish/submitUpdate clear `sending` first).
+        guard !deleted, !sending else { return }
         switch e.reason {
         case .stale?:
             raiseConflict(ArticleConflict(savedAt: ArticleTime.date(e.details["savedAt"]),
@@ -880,7 +902,7 @@ enum ArticleDraftStore {
     /// ART_GONE on a new draft that this phone still holds (R17): a fresh server draft, every picture
     /// uploaded again under a new name from its kept file.
     private func restoreAfterGone() async {
-        guard local.mode == .new, !deleted else { return }
+        guard local.mode == .new, !deleted, !sending else { return }
         let old = local
         local.localId = ArticleService.newOpId()
         local.aid = nil
