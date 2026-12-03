@@ -205,8 +205,8 @@ final class NewsQuoteCardView: UIView {
     /// The outline: a layer colour does not follow light and dark by itself, so it is set again on
     /// a change. 1 pt on a 2x screen, 0.67 pt on a 3x (two device pixels).
     private func applyOutline() {
-        let scale = max(1, traitCollection.displayScale)
-        layer.borderWidth = min(1, 2 / scale)
+        // Owner's pick: a full 1 pt outline on every screen (0.67 pt looked faint on 3x in light mode).
+        layer.borderWidth = 1
         layer.borderColor = UIColor.opaqueSeparator.resolvedColor(with: traitCollection).cgColor
     }
 
