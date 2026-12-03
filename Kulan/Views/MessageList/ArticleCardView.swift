@@ -479,6 +479,12 @@ final class ArticleCardView: UIView {
         refreshProgress()
     }
 
+    /// A picture in hand instead of a posted file (the editor's cover preview). Call right after
+    /// `configure` with a body whose `coverUrl` is "": an empty url starts no download.
+    func showCoverImage(_ image: UIImage) {
+        cover.image = image
+    }
+
     /// The parts that follow the reader's saved place: the eyebrow's words, the button's word, the
     /// line along the cover's bottom. Memory only.
     func refreshProgress() {

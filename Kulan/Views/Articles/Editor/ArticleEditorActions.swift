@@ -399,13 +399,26 @@ extension ArticleEditorController {
     }
 
     private func presentFocus(image: UIImage, focus: CGPoint) {
-        let vc = ArticleCoverFocusController(image: image, focus: focus, accent: theme.accent) { [weak self] point in
+        // The words the two previews show: the card's and the reader's, as they will be published.
+        let d = doc.makeDoc()
+        let written = doc.state.sumEdited ? doc.state.sum.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let info = ArticleCoverPreviewInfo(
+            title: d.title,
+            summary: written.isEmpty ? ArticlePublishModel.autoSummary(d) : written,
+            subtitle: written.isEmpty ? nil : written,
+            mins: ArticleCodec.localStats(d).mins,
+            rtl: d.dir == .rtl,
+            tint: d.cover?.tint,
+            channelName: context.channelName,
+            pageColor: theme.palette.page,
+            heroScale: min(theme.scale, 1.3))
+        let vc = ArticleCoverFocusController(image: image, focus: focus, info: info) { [weak self] point in
             self?.doc.perform("Adjust Focus", caret: nil) { st in
                 st.cover?.fx = (Double(point.x) * 1000).rounded() / 1000
                 st.cover?.fy = (Double(point.y) * 1000).rounded() / 1000
             }
         }
-        present(vc, animated: true)
+        present(vc.inSheet(), animated: true)
     }
 
     func editCoverCaption() {

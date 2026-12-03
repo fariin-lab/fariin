@@ -305,132 +305,437 @@ final class ArticlePreviewController: UIViewController {
     }
 }
 
-// MARK: - Cover focus
+// MARK: - Cover position
 
-/// The cover's focus point (4.3.3): drag a 44 pt ring; the article header frame and the channel card
-/// frame update together under it.
+/// What the two previews draw besides the picture: the card's and the reader's own words.
+struct ArticleCoverPreviewInfo {
+    var title: String
+    /// The card's line under the cover: the written summary, else the automatic one.
+    var summary: String
+    /// The reader's line under the title: a written summary only (the reader leaves an automatic one out).
+    var subtitle: String?
+    var mins: Int
+    var rtl: Bool
+    /// The cover's average colour (`#RRGGBB`); nil = not known.
+    var tint: String?
+    var channelName: String
+    /// The reader's page colour: its hero colour when the tint is not known.
+    var pageColor: UIColor
+    /// The reader's title size factor (`ArticleReaderController.heroScale`).
+    var heroScale: CGFloat
+}
+
+/// The cover's position (4.3.3), owner redesign 2026-12-03: a plain sheet with its own navigation
+/// bar (Cancel, "Adjust Cover", Done), a segmented control "Channel post | Article" and ONE large
+/// live preview. The channel post is the card's own view (`ArticleCardView`, measured by
+/// `ArticleCardLayout`), the article is the reader's own hero geometry (`ArticleHeroModel`), so
+/// the crop shown is the crop people will see. Dragging the photo moves it inside the frame; both
+/// places share the one focus point.
 final class ArticleCoverFocusController: UIViewController {
+    private enum Mode: Int {
+        case channel = 0
+        case article = 1
+    }
+
     private let image: UIImage
     private var focus: CGPoint
-    private let accent: UIColor
+    private let info: ArticleCoverPreviewInfo
     private let onDone: (CGPoint) -> Void
-    private let imageView = UIImageView()
-    private let ring = UIView()
-    private let heroClip = UIView()
-    private let heroImage = UIImageView()
-    private let cardClip = UIView()
-    private let cardImage = UIImageView()
-    private let heroLabel = UILabel()
-    private let cardLabel = UILabel()
+    private var mode: Mode = .channel
+    private let segments = UISegmentedControl(items: ["Channel post", "Article"])
+    private let stage = ArticleCoverStage()
+    private let cardPreview = ArticleCoverCardPreview(frame: .zero)
+    private let readerPreview = ArticleCoverReaderPreview(frame: .zero)
+    private let hint = UILabel()
+    private var builtWidth: CGFloat = 0
+    private var panStart: CGPoint = .zero
 
-    init(image: UIImage, focus: CGPoint, accent: UIColor, onDone: @escaping (CGPoint) -> Void) {
+    init(image: UIImage, focus: CGPoint, info: ArticleCoverPreviewInfo, onDone: @escaping (CGPoint) -> Void) {
         self.image = image
         self.focus = focus
-        self.accent = accent
+        self.info = info
         self.onDone = onDone
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .pageSheet
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        imageView.image = image
-        imageView.contentMode = .scaleAspectFit
-        imageView.isUserInteractionEnabled = true
-        view.addSubview(imageView)
-        ring.layer.borderColor = UIColor.white.cgColor
-        ring.layer.borderWidth = 3
-        ring.layer.cornerRadius = 22
-        ring.layer.shadowColor = UIColor.black.cgColor
-        ring.layer.shadowOpacity = 0.35
-        ring.layer.shadowRadius = 6
-        ring.isAccessibilityElement = true
-        ring.accessibilityLabel = "Focus point"
-        ring.accessibilityHint = "Drag to what matters most in the picture."
-        view.addSubview(ring)
-        for (clip, iv) in [(heroClip, heroImage), (cardClip, cardImage)] {
-            clip.clipsToBounds = true
-            clip.layer.cornerRadius = 12
-            clip.layer.cornerCurve = .continuous
-            iv.image = image
-            clip.addSubview(iv)
-            view.addSubview(clip)
-        }
-        heroLabel.text = "In the article"
-        cardLabel.text = "In the channel"
-        for l in [heroLabel, cardLabel] {
-            l.font = .systemFont(ofSize: 13, weight: .medium)
-            l.textColor = .secondaryLabel
-            l.textAlignment = .center
-            view.addSubview(l)
-        }
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
-        view.addGestureRecognizer(pan)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        imageView.addGestureRecognizer(tap)
-
-        let buttons = ArticleEditorUI.pill([
-            ArticleEditorUI.textButton("Cancel", size: 16) { [weak self] in self?.dismiss(animated: true) },
-            ArticleEditorUI.textButton("Done", size: 16, weight: .semibold, color: accent) { [weak self] in
-                guard let self else { return }
-                self.onDone(self.focus)
-                self.dismiss(animated: true)
-            },
-        ])
-        buttons.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(buttons)
-        NSLayoutConstraint.activate([
-            buttons.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            buttons.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            buttons.heightAnchor.constraint(equalToConstant: 48),
-        ])
+    /// The page inside its own navigation bar, as a page sheet.
+    func inSheet() -> UIViewController {
+        let nav = UINavigationController(rootViewController: self)
+        nav.modalPresentationStyle = .pageSheet
+        nav.navigationBar.tintColor = .fariinAction
+        return nav
     }
 
-    private var imageRect: CGRect {
-        let b = imageView.bounds
-        guard image.size.width > 0, image.size.height > 0 else { return b }
-        let s = min(b.width / image.size.width, b.height / image.size.height)
-        let w = image.size.width * s, h = image.size.height * s
-        return imageView.convert(CGRect(x: (b.width - w) / 2, y: (b.height - h) / 2, width: w, height: h), to: view)
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+        setUpBar()
+        setUpContent()
+        // Light / dark: the page colour and the fade are drawn as fixed colours, so draw again.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (vc: ArticleCoverFocusController, _: UITraitCollection) in
+            vc.builtWidth = 0
+            vc.view.setNeedsLayout()
+        }
+    }
+
+    private func setUpBar() {
+        title = "Adjust Cover"
+        navigationItem.largeTitleDisplayMode = .never
+        let cancel = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        cancel.tintColor = .fariinAction
+        navigationItem.leftBarButtonItem = cancel
+        let done = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onDone(self.focus)
+            self.dismiss(animated: true)
+        })
+        done.style = .done
+        done.tintColor = .fariinAction
+        navigationItem.rightBarButtonItem = done
+    }
+
+    private func setUpContent() {
+        segments.selectedSegmentIndex = Mode.channel.rawValue
+        segments.addAction(UIAction { [weak self] _ in self?.modeChanged() }, for: .valueChanged)
+        view.addSubview(segments)
+
+        view.addSubview(stage)
+        stage.addSubview(cardPreview)
+        stage.addSubview(readerPreview)
+        readerPreview.isHidden = true
+        stage.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(panned(_:))))
+        stage.isAccessibilityElement = true
+        stage.accessibilityLabel = "Cover position"
+        stage.accessibilityHint = "Swipe up or down to move the photo."
+        stage.accessibilityTraits = .adjustable
+        stage.onAdjust = { [weak self] step in self?.nudge(step) }
+
+        hint.text = "Drag the photo to choose what shows."
+        hint.font = .preferredFont(forTextStyle: .footnote)
+        hint.adjustsFontForContentSizeCategory = true
+        hint.textColor = .secondaryLabel
+        hint.textAlignment = .center
+        hint.numberOfLines = 2
+        hint.isAccessibilityElement = false
+        view.addSubview(hint)
+        updateAccessibilityValue()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let b = view.bounds
+        let safe = view.safeAreaInsets
+        let segW = min(b.width - 32, 360)
+        segments.frame = CGRect(x: ((b.width - segW) / 2).rounded(), y: safe.top + 8, width: segW, height: 32)
+        let hintW = max(1, b.width - 48)
+        let hintH = ceil(hint.sizeThatFits(CGSize(width: hintW, height: 200)).height)
+        hint.frame = CGRect(x: 24, y: b.height - safe.bottom - 16 - hintH, width: hintW, height: hintH)
+        let top = segments.frame.maxY + 20
+        stage.frame = CGRect(x: 16, y: top, width: max(1, b.width - 32), height: max(120, hint.frame.minY - 16 - top))
+        if builtWidth != b.width {
+            builtWidth = b.width
+            buildPreviews()
+        }
+        place(cardPreview, natural: cardPreview.naturalSize)
+        place(readerPreview, natural: readerPreview.naturalSize)
+    }
+
+    private func buildPreviews() {
         let w = view.bounds.width
-        let top = view.safeAreaInsets.top + 24
-        let previewH: CGFloat = 150
-        let bottomReserve: CGFloat = previewH + 24 + 18 + 80
-        imageView.frame = CGRect(x: 16, y: top, width: w - 32, height: max(160, view.bounds.height - top - bottomReserve - view.safeAreaInsets.bottom))
-        let py = imageView.frame.maxY + 20
-        let heroW = previewH * 0.74, cardW = previewH * 0.8
-        let gap: CGFloat = 28
-        let x0 = (w - heroW - cardW - gap) / 2
-        heroClip.frame = CGRect(x: x0, y: py, width: heroW, height: previewH)
-        cardClip.frame = CGRect(x: x0 + heroW + gap, y: py, width: cardW, height: previewH)
-        heroLabel.frame = CGRect(x: heroClip.frame.minX - 20, y: heroClip.frame.maxY + 6, width: heroW + 40, height: 18)
-        cardLabel.frame = CGRect(x: cardClip.frame.minX - 20, y: cardClip.frame.maxY + 6, width: cardW + 40, height: 18)
-        update()
+        let screenH = view.window?.windowScene?.screen.bounds.height ?? UIScreen.main.bounds.height
+        // A channel post's width on this phone, inside the stage with a little air.
+        cardPreview.configure(info: info, image: image, width: min(max(200, w - 56), 400), focus: focus)
+        // The reader is a full-width page; it is shown whole, scaled down to the stage.
+        readerPreview.configure(info: info, image: image, width: w, screen: screenH, focus: focus)
     }
 
-    private func update() {
-        let r = imageRect
-        ring.frame = CGRect(x: r.minX + r.width * focus.x - 22, y: r.minY + r.height * focus.y - 22, width: 44, height: 44)
-        heroImage.frame = ArticleEditorUI.focusFrame(imageSize: image.size, in: heroClip.bounds.size, focus: focus)
-        cardImage.frame = ArticleEditorUI.focusFrame(imageSize: image.size, in: cardClip.bounds.size, focus: focus)
-        ring.accessibilityValue = "\(Int(focus.x * 100)) percent across, \(Int(focus.y * 100)) percent down"
+    /// The preview at its natural size, scaled down (never up) to fit the stage, centred.
+    private func place(_ v: UIView, natural: CGSize) {
+        guard natural.width > 0, natural.height > 0, stage.bounds.width > 0, stage.bounds.height > 0 else { return }
+        let s = min(1, stage.bounds.width / natural.width, stage.bounds.height / natural.height)
+        v.transform = .identity
+        v.bounds = CGRect(origin: .zero, size: natural)
+        v.center = CGPoint(x: stage.bounds.midX, y: stage.bounds.midY)
+        v.transform = CGAffineTransform(scaleX: s, y: s)
     }
 
-    private func move(to p: CGPoint) {
-        let r = imageRect
-        guard r.width > 0, r.height > 0 else { return }
-        focus = CGPoint(x: min(max((p.x - r.minX) / r.width, 0), 1), y: min(max((p.y - r.minY) / r.height, 0), 1))
-        update()
+    private func modeChanged() {
+        mode = Mode(rawValue: segments.selectedSegmentIndex) ?? .channel
+        let channel = mode == .channel
+        UIView.transition(with: stage, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.cardPreview.isHidden = !channel
+            self.readerPreview.isHidden = channel
+        }
     }
 
-    @objc private func panned(_ g: UIPanGestureRecognizer) { move(to: g.location(in: view)) }
-    @objc private func tapped(_ g: UITapGestureRecognizer) { move(to: g.location(in: view)) }
+    // MARK: Moving the photo
+
+    /// The preview on screen: its hero frame (natural points) and its scale on screen.
+    private var activeHero: CGSize { mode == .channel ? cardPreview.heroSize : readerPreview.heroSize }
+    private var activeScale: CGFloat {
+        let shown: UIView = mode == .channel ? cardPreview : readerPreview
+        return max(0.01, shown.transform.a)
+    }
+
+    /// The picture aspect-filled into the active hero.
+    private func filledSize() -> CGSize {
+        let hero = activeHero
+        let pic = image.size
+        guard pic.width > 0, pic.height > 0, hero.width > 0, hero.height > 0 else { return .zero }
+        let k = max(hero.width / pic.width, hero.height / pic.height)
+        return CGSize(width: pic.width * k, height: pic.height * k)
+    }
+
+    /// The focus kept where the active preview can still show it (the frame stops at the picture's
+    /// edges), so the photo answers the finger at once on a way back. An axis with nothing to move
+    /// keeps its value.
+    private func clamped(_ f: CGPoint) -> CGPoint {
+        let hero = activeHero
+        let shown = filledSize()
+        var out = f
+        if shown.width > hero.width + 0.5 {
+            let half = hero.width / shown.width / 2
+            out.x = min(max(f.x, half), 1 - half)
+        }
+        if shown.height > hero.height + 0.5 {
+            let half = hero.height / shown.height / 2
+            out.y = min(max(f.y, half), 1 - half)
+        }
+        return out
+    }
+
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            panStart = clamped(focus)
+        case .changed, .ended:
+            let t = g.translation(in: stage)
+            let s = activeScale
+            let shown = filledSize()
+            var f = panStart
+            // The photo follows the finger: moving it right shows more of its left side.
+            if shown.width > 0 { f.x = panStart.x - t.x / s / shown.width }
+            if shown.height > 0 { f.y = panStart.y - t.y / s / shown.height }
+            focus = clamped(f)
+            apply()
+        default:
+            break
+        }
+    }
+
+    /// VoiceOver: one step moves the photo a tenth along the axis this preview can move.
+    private func nudge(_ step: CGFloat) {
+        let hero = activeHero
+        let shown = filledSize()
+        var f = clamped(focus)
+        if shown.height > hero.height + 0.5 {
+            f.y -= step
+        } else if shown.width > hero.width + 0.5 {
+            f.x -= step
+        } else {
+            return
+        }
+        focus = clamped(f)
+        apply()
+    }
+
+    private func apply() {
+        cardPreview.setFocus(focus)
+        readerPreview.setFocus(focus)
+        updateAccessibilityValue()
+    }
+
+    private func updateAccessibilityValue() {
+        stage.accessibilityValue = "\(Int((focus.x * 100).rounded())) percent across, \(Int((focus.y * 100).rounded())) percent down"
+    }
+}
+
+/// The preview's frame: takes the drag, and is one adjustable element for VoiceOver.
+final class ArticleCoverStage: UIView {
+    var onAdjust: ((CGFloat) -> Void)?
+
+    override func accessibilityIncrement() { onAdjust?(0.1) }
+    override func accessibilityDecrement() { onAdjust?(-0.1) }
+}
+
+/// The channel post as the thread draws it: the card's own view over a bubble of the card's own
+/// geometry, the post's time where its footer goes.
+final class ArticleCoverCardPreview: UIView {
+    private let card = ArticleCardView(frame: .zero)
+    private let time = UILabel()
+    private var body: BubbleBody.ArticleCardBody?
+    private var plan: ArticleCardPlan?
+    private var picture: UIImage?
+    private(set) var naturalSize: CGSize = .zero
+    var heroSize: CGSize { plan?.hero.size ?? .zero }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        layer.cornerRadius = BubbleMetrics.bigCorner
+        layer.cornerCurve = .continuous
+        addSubview(card)
+        time.isAccessibilityElement = false
+        addSubview(time)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(info: ArticleCoverPreviewInfo, image: UIImage, width: CGFloat, focus: CGPoint) {
+        let words = info.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var c = ArticleCard(map: ["title": words.isEmpty ? "Title" : words]) else { return }
+        c.sum = info.summary
+        c.mins = max(1, info.mins)
+        c.dir = info.rtl ? .rtl : .ltr
+        c.hasCover = true
+        c.coverTint = info.tint
+        c.coverFocusX = Double(focus.x)
+        c.coverFocusY = Double(focus.y)
+        // An empty cover url starts no download; the picture in hand is drawn instead.
+        let b = BubbleBody.ArticleCardBody(
+            cid: "", aid: "cover-preview", card: c,
+            coverUrl: "", coverEnc: nil, coverBlurhash: nil,
+            coverWidth: Double(image.size.width), coverHeight: Double(image.size.height),
+            accentSeed: info.channelName, edited: false)
+        let m = ArticleCardLayout.measure(b, width: width, top: 0)
+        body = b
+        plan = m.plan
+        picture = image
+
+        let pad = ArticleCardLayout.sidePad
+        time.attributedText = NSAttributedString(
+            string: DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short),
+            attributes: [.font: BubbleMetrics.metaFont, .foregroundColor: m.plan.footer])
+        let ts = time.sizeThatFits(CGSize(width: width, height: 100))
+        time.frame = CGRect(x: m.plan.rtl ? pad : width - pad - ts.width, y: m.bottom + 8,
+                            width: ts.width, height: ts.height)
+        naturalSize = CGSize(width: width, height: ceil(time.frame.maxY + 8))
+        card.frame = CGRect(origin: .zero, size: naturalSize)
+        card.configure(b, plan: m.plan, cid: "")
+        card.showCoverImage(image)
+    }
+
+    func setFocus(_ f: CGPoint) {
+        guard var b = body, let p = plan, let picture else { return }
+        b.card.coverFocusX = Double(f.x)
+        b.card.coverFocusY = Double(f.y)
+        body = b
+        card.configure(b, plan: p, cid: "")
+        card.showCoverImage(picture)
+    }
+}
+
+/// The top of the article as the reader draws it (`ArticleHeroModel`, `ArticleHeroCell`): the cover
+/// at the reader's own height with its fade, the channel name, the title and a written summary.
+final class ArticleCoverReaderPreview: UIView {
+    private let coverBox = UIView()
+    private let coverView = UIImageView()
+    private let fade = CAGradientLayer()
+    private let eyebrow = UILabel()
+    private let titleLabel = UILabel()
+    private let subtitle = UILabel()
+    private var model: ArticleHeroModel?
+    private(set) var naturalSize: CGSize = .zero
+    private(set) var heroSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        layer.cornerRadius = 28
+        layer.cornerCurve = .continuous
+        coverBox.clipsToBounds = true
+        addSubview(coverBox)
+        coverView.contentMode = .scaleToFill
+        coverBox.addSubview(coverView)
+        fade.startPoint = CGPoint(x: 0.5, y: 0)
+        fade.endPoint = CGPoint(x: 0.5, y: 1)
+        coverBox.layer.addSublayer(fade)
+        eyebrow.numberOfLines = 1
+        titleLabel.numberOfLines = 4
+        subtitle.numberOfLines = 2
+        for l in [eyebrow, titleLabel, subtitle] {
+            l.isAccessibilityElement = false
+            addSubview(l)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(info: ArticleCoverPreviewInfo, image: UIImage, width: CGFloat, screen: CGFloat, focus: CGPoint) {
+        let words = info.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hero = ArticleColor.hex(info.tint) ?? info.pageColor
+        let m = ArticleHeroModel(eyebrow: info.channelName, title: words.isEmpty ? "Title" : words,
+                                 subtitle: info.subtitle, rtl: info.rtl, coverRef: "cover-preview",
+                                 coverBlurhash: nil, coverSize: image.size, focus: focus, heroColor: hero)
+        model = m
+        let scale = info.heroScale
+        let met = m.metrics(width: width, screen: screen, safeTop: 0, scale: scale)
+        naturalSize = CGSize(width: width, height: met.height)
+        heroSize = CGSize(width: width, height: met.cover)
+        backgroundColor = hero
+
+        let align: NSTextAlignment = m.rtl ? .right : .left
+        eyebrow.attributedText = ArticleHeroModel.eyebrowText(m.eyebrow)
+        eyebrow.textColor = m.eyebrowColor
+        eyebrow.textAlignment = align
+        titleLabel.attributedText = ArticleHeroModel.titleText(m.title, scale: scale)
+        titleLabel.textColor = m.titleColor
+        titleLabel.textAlignment = align
+        titleLabel.lineBreakMode = .byTruncatingTail
+        if let s = m.subtitle, !s.isEmpty {
+            subtitle.attributedText = ArticleHeroModel.subtitleText(s, scale: scale)
+            subtitle.textColor = m.titleColor.withAlphaComponent(0.8)
+            subtitle.textAlignment = align
+            subtitle.lineBreakMode = .byTruncatingTail
+            subtitle.isHidden = false
+        } else {
+            subtitle.isHidden = true
+        }
+
+        // The same stack as the reader's hero cell, from the bottom up.
+        let side = ArticleHeroModel.side
+        let textW = max(1, width - 2 * side)
+        var y = met.height - ArticleHeroModel.bottomPad
+        if !subtitle.isHidden {
+            y -= met.subtitle
+            subtitle.frame = CGRect(x: side, y: y, width: textW, height: met.subtitle)
+            y -= 8
+        }
+        y -= met.title
+        titleLabel.frame = CGRect(x: side, y: y, width: textW, height: met.title)
+        y -= 6 + met.eyebrow
+        eyebrow.frame = CGRect(x: side, y: y, width: textW, height: met.eyebrow)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        coverBox.frame = CGRect(x: 0, y: 0, width: width, height: met.cover)
+        coverView.frame = coverBox.bounds
+        coverView.image = image
+        let fh = (met.cover * 0.45).rounded()
+        fade.frame = CGRect(x: 0, y: met.cover - fh, width: width, height: fh + 1)
+        fade.colors = [hero.withAlphaComponent(0).cgColor, hero.cgColor]
+        fade.locations = [0, 1]
+        CATransaction.commit()
+        setFocus(focus)
+    }
+
+    func setFocus(_ f: CGPoint) {
+        guard var m = model else { return }
+        m.focus = f
+        model = m
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        coverView.layer.contentsRect = ArticleHeroModel.focalRect(image: coverView.image?.size ?? m.coverSize,
+                                                                  view: coverView.bounds.size, focus: f)
+        CATransaction.commit()
+    }
 }
