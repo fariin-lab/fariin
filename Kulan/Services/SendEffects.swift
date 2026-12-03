@@ -591,6 +591,9 @@ private final class EffectPlayer: NSObject {
         window?.isHidden = true
         window?.rootViewController = nil
         Self.running.removeAll { $0 === self }
+        // The big balloon bodies (7 colours, about 4.7 MB at 3x) are not kept after the effect:
+        // a layer still playing holds its own picture, and drawing them again costs a few ms.
+        Art.dropBalloons()
     }
 
     private func layer(_ image: UIImage, anchor: CGPoint = CGPoint(x: 0.5, y: 0.5), glow: Bool = false) -> CALayer {
@@ -887,6 +890,11 @@ private enum Art {
         let img = make()
         cache[k] = img
         return img
+    }
+
+    /// Frees the cached balloon bodies (the only large sprites). See `EffectPlayer.finish`.
+    static func dropBalloons() {
+        cache = cache.filter { !$0.key.hasPrefix("balloon2/") }
     }
 
     private static func render(_ size: CGSize, _ scale: CGFloat, _ draw: (CGContext) -> Void) -> UIImage {
