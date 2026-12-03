@@ -1,10 +1,10 @@
 import UIKit
 
-/// ONE EXPANDED NEWS ROW (newsfeed SPEC 8.3; owner's "full posts" screens 1 and 2, 2026-12-02): the
-/// channel line (name in the channel colour, eye + views, time, chevron), "Forwarded from", the full
-/// text in the chat's text size up to 10 lines with "Show more", the big photo gallery, and the
-/// poll / file / voice / article card. No avatar of its own: the list floats ONE 36 pt avatar per run
-/// of same-channel posts over the rows. No reactions, no comment pill, no press highlight.
+/// ONE EXPANDED NEWS ROW (newsfeed SPEC 8.3; owner's "Full" picture 2026-12-03): the channel line
+/// (bold name, " · 2h" right after it, bar-chart views on the right; no clock time, no chevron),
+/// "Forwarded from", the full text in the chat's text size up to 10 lines with "Show more", the big
+/// photo gallery, and the poll / file / voice / article card. No avatar of its own: the list floats
+/// the round 46 pt avatar over each row. No reactions, no comment pill, no press highlight.
 ///
 /// Every frame comes from `NewsExpandedMetrics.layout` (the controller measured it), so the row never
 /// measures itself. Everything draws inside `root`, which moves into the secure canvas for No
@@ -17,8 +17,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private let nameLabel = UILabel()
     private let eyeView = UIImageView()
     private let viewsLabel = UILabel()
+    /// " · 2h": the post's age right after the name (the morph's `.age` piece).
     private let timeLabel = UILabel()
-    private let chevron = UIImageView()
     private let forwardLabel = UILabel()
     private let textLabel = UILabel()
     private let showMoreLabel = UILabel()
@@ -96,22 +96,18 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         nameLabel.lineBreakMode = .byTruncatingTail
         root.addSubview(nameLabel)
 
-        eyeView.image = UIImage(systemName: "eye",
-                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .medium))
+        // The views line's own drawing and size (bars, no eye), as on the compact rows.
+        eyeView.image = UIImage(named: NewsViewsLineMetrics.iconName)?.withRenderingMode(.alwaysTemplate)
         eyeView.tintColor = .secondaryLabel
-        eyeView.contentMode = .center
+        eyeView.contentMode = .scaleAspectFit
         root.addSubview(eyeView)
+        viewsLabel.font = NewsViewsLineMetrics.font
+        timeLabel.font = m.ageFont
         for l in [viewsLabel, timeLabel] {
-            l.font = m.metaFont
             l.textColor = .secondaryLabel
             l.numberOfLines = 1
             root.addSubview(l)
         }
-        chevron.image = UIImage(systemName: "chevron.right",
-                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
-        chevron.tintColor = .tertiaryLabel
-        chevron.contentMode = .center
-        root.addSubview(chevron)
 
         forwardLabel.font = m.forwardFont
         forwardLabel.textColor = .secondaryLabel
@@ -150,7 +146,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         gallery.contentInsetAdjustmentBehavior = .never
         gallery.scrollsToTop = false
         gallery.decelerationRate = .fast
-        gallery.contentInset = UIEdgeInsets(top: 0, left: m.column, bottom: 0, right: m.trailing)
+        gallery.contentInset = UIEdgeInsets(top: 0, left: m.column, bottom: 0, right: m.galleryTrailing)
         gallery.delegate = self
         root.addSubview(gallery)
 
@@ -243,7 +239,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         nameLabel.text = post.channel.title
         nameLabel.textColor = .label   // owner 2026-12-03: one colour, white in dark, black in light
         viewsLabel.text = NewsCount.short(post.views)
-        timeLabel.text = NewsExpandedTime.string(postMs: post.pos.ms, nowMs: nowMs)
+        timeLabel.text = NewsExpandedMetrics.ageText(postMs: post.pos.ms, nowMs: nowMs)
         ageText = NewsAge.string(postMs: post.pos.ms, nowMs: nowMs)
         viewsSpoken = NewsViewsLineMetrics.spoken(views: post.views, reaction: nil)
 
@@ -312,11 +308,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         setNeedsLayout()
     }
 
-    /// The live time on the channel line and the spoken age (the controller's 0.5 s tick).
+    /// The live age on the channel line and the spoken age (the controller's 0.5 s tick).
     @discardableResult
     func refreshAge(nowMs: Int64) -> Bool {
         guard let post else { return false }
-        let t = NewsExpandedTime.string(postMs: post.pos.ms, nowMs: nowMs)
+        let t = NewsExpandedMetrics.ageText(postMs: post.pos.ms, nowMs: nowMs)
         let a = NewsAge.string(postMs: post.pos.ms, nowMs: nowMs)
         guard t != timeLabel.text || a != ageText else { return false }
         timeLabel.text = t
@@ -487,20 +483,20 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         let m = NewsExpandedMetrics.self
         let line = shape.channelLine
 
-        // Channel line (owner 2026-12-03): name with the time right after it on the left;
-        // eye + views, then the chevron, on the right.
-        let cs = chevron.image?.size ?? CGSize(width: 6, height: 10)
-        chevron.frame = CGRect(x: w - m.trailing - ceil(cs.width), y: line.minY, width: ceil(cs.width), height: line.height)
+        // Channel line (owner's "Full" picture 2026-12-03): the name, " · 2h" right after it; the
+        // bar-chart icon + views at the right end. Everything centred on the line.
+        let vm = NewsViewsLineMetrics.self
         let vw = ceil(viewsLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
-        viewsLabel.frame = CGRect(x: chevron.frame.minX - m.metaGap - vw, y: line.minY, width: vw, height: line.height)
-        let es = ceil(eyeView.image?.size.width ?? 14)
-        eyeView.frame = CGRect(x: viewsLabel.frame.minX - 3 - es, y: line.minY, width: es, height: line.height)
+        viewsLabel.frame = CGRect(x: w - m.trailing - vw, y: line.minY, width: vw, height: line.height)
+        eyeView.frame = CGRect(x: viewsLabel.frame.minX - vm.iconGap - vm.icon, y: line.midY - vm.icon / 2,
+                               width: vm.icon, height: vm.icon)
+        // The 15 / 16 pt name and age are a little taller than the 18 pt line: centre them in a
+        // slightly taller frame.
         let tw = ceil(timeLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
-        let room = max(0, eyeView.frame.minX - m.metaGap - m.column - m.metaGap - tw)
+        let room = max(0, eyeView.frame.minX - m.metaGap - m.column - m.ageGap - tw)
         let nw = min(room, ceil(nameLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width))
-        // The 16 pt name is a little taller than the 18 pt line: centre it in a slightly taller frame.
         nameLabel.frame = CGRect(x: m.column, y: line.minY - 2, width: nw, height: line.height + 4)
-        timeLabel.frame = CGRect(x: nameLabel.frame.maxX + m.metaGap, y: line.minY, width: tw, height: line.height)
+        timeLabel.frame = CGRect(x: nameLabel.frame.maxX + m.ageGap, y: line.minY - 2, width: tw, height: line.height + 4)
 
         if let f = shape.forward { forwardLabel.frame = f }
         if let t = shape.text { textLabel.frame = t }

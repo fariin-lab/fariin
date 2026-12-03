@@ -5,8 +5,8 @@ import UIKit
 
 // MARK: - Views line (owner pick "Views C")
 
-/// Eye + view count, then the top reaction and its count. 13 regular secondary, one line, left to
-/// right. Part of the row's single accessibility element (the row reads it out).
+/// Bar-chart views icon + view count, then the top reaction and its count. 13 regular secondary, one
+/// line, left to right. Part of the row's single accessibility element (the row reads it out).
 final class NewsViewsLineView: UIView {
     private let eye = UIImageView()
     private let views = UILabel()
@@ -16,10 +16,9 @@ final class NewsViewsLineView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
-        eye.image = UIImage(systemName: "eye",
-                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+        eye.image = UIImage(named: NewsViewsLineMetrics.iconName)?.withRenderingMode(.alwaysTemplate)
         eye.tintColor = .secondaryLabel
-        eye.contentMode = .center
+        eye.contentMode = .scaleAspectFit
         addSubview(eye)
         for l in [views, reaction] {
             l.font = NewsViewsLineMetrics.font
@@ -48,8 +47,8 @@ final class NewsViewsLineView: UIView {
         super.layoutSubviews()
         let h = bounds.height
         let m = NewsViewsLineMetrics.self
-        eye.frame = CGRect(x: 0, y: (h - m.eye) / 2, width: m.eye, height: m.eye)
-        var x = eye.frame.maxX + m.eyeGap
+        eye.frame = CGRect(x: 0, y: (h - m.icon) / 2, width: m.icon, height: m.icon)
+        var x = eye.frame.maxX + m.iconGap
         let vw = ceil(views.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: h)).width)
         views.frame = CGRect(x: x, y: 0, width: min(vw, max(0, bounds.width - x)), height: h)
         x = views.frame.maxX + m.partGap
@@ -292,14 +291,16 @@ final class NewsCardView: UIView {
     }
 
     /// Shapes an image view `side` points across as a channel avatar: the squircle mask, no fill
-    /// behind it (a missing picture shows the placeholder, never a bare dark disc).
-    static func shape(_ v: UIImageView, side: CGFloat) {
+    /// behind it (a missing picture shows the placeholder, never a bare dark disc). `round`: a circle
+    /// instead (the News rows, owner's pictures 2026-12-03).
+    static func shape(_ v: UIImageView, side: CGFloat, round: Bool = false) {
         v.contentMode = .scaleAspectFill
         v.clipsToBounds = true
         v.layer.cornerRadius = 0
         v.backgroundColor = .clear
         let mask = CAShapeLayer()
-        mask.path = AvatarShape.cgPath(in: CGRect(x: 0, y: 0, width: side, height: side))
+        let box = CGRect(x: 0, y: 0, width: side, height: side)
+        mask.path = round ? UIBezierPath(ovalIn: box).cgPath : AvatarShape.cgPath(in: box)
         v.layer.mask = mask
     }
 

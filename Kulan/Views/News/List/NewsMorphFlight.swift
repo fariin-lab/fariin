@@ -12,7 +12,7 @@ import UIKit
 //     copy: iOS has no public per-view blur filter);
 //   • the thumbnail into gallery photo 1: its alpha keyframes [1, 1, 0] at [0, 0.55, 1] over the pass;
 //     the video label's [1, 1, 0] at [0, 0.97, 1];
-//   • corners 10 (thumbnail) <-> 8 (gallery photo); avatar 16 <-> 36.
+//   • corners 10 (thumbnail) <-> 16 (gallery photo); avatar 16 <-> 46, both round.
 // Rows of No Screenshots channels never become pictures: they only slide and fade (the crossfade
 // fallback), so nothing protected is ever drawn outside the secure canvas.
 

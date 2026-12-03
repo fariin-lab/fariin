@@ -38,11 +38,14 @@ enum NewsReactionPick {
     }
 }
 
-/// The views line's numbers (13 regular secondary): eye 14, 3 pt to the count, 12 pt between parts.
+/// The views line's numbers (13 regular secondary): the bar-chart views icon in a 16 pt box, 4 pt to
+/// the count, 12 pt between parts (owner's News pictures 2026-12-03: "ılıl 30K").
 enum NewsViewsLineMetrics {
     static let font = UIFont.systemFont(ofSize: 13, weight: .regular)
-    static let eye: CGFloat = 14
-    static let eyeGap: CGFloat = 3
+    /// The owner's views drawing (bars only, no eye); template, tinted secondary.
+    static let iconName = "ic_views_bar"
+    static let icon: CGFloat = 16
+    static let iconGap: CGFloat = 4
     static let partGap: CGFloat = 12
 
     /// What VoiceOver reads after the text.
@@ -107,25 +110,35 @@ enum NewsDividerMetrics {
 // MARK: - Expanded row (SPEC 8.3)
 
 enum NewsExpandedMetrics {
-    static let avatar: CGFloat = 36
-    static let avatarX: CGFloat = 8
-    static let avatarY: CGFloat = 5
+    /// Owner's "Full" picture (2026-12-03): a round 46 pt avatar 14 pt in, its top level with the
+    /// name's capitals; the text column starts 8 pt past it.
+    static let avatar: CGFloat = 46
+    static let avatarX: CGFloat = 14
+    static let avatarY: CGFloat = 8
     /// The content column starts here and ends 16 pt from the right edge.
-    static let column: CGFloat = 54
+    static let column: CGFloat = 68
     static let trailing: CGFloat = 16
+    /// The photo gallery runs from the column to 8 pt from the right edge (the picture).
+    static let galleryTrailing: CGFloat = 8
     static let channelLineY: CGFloat = 6
     static let channelLineHeight: CGFloat = 18
-    /// "Forwarded from" sits 4 pt under the channel line; the text moves down by 18.
+    /// "Forwarded from" sits 4 pt under the channel line; the text moves down by 20.
     static let forwardGap: CGFloat = 4
     static let forwardHeight: CGFloat = 16
-    static let forwardShift: CGFloat = 18
-    static let textTop: CGFloat = 27
+    static let forwardShift: CGFloat = 20
+    /// The first text line's baseline sits 21 pt under the name's (the picture).
+    static let textTop: CGFloat = 25
     static let maxLines = 10
     static let showMoreGap: CGFloat = 2
     /// The summary of a post with no text, no media and no card ("Voice message", ...).
     static let summaryPitch: CGFloat = 20
     static let galleryGap: CGFloat = 6
+    /// Above the photos: 12 pt under whatever comes before them (the picture).
+    static let mediaGap: CGFloat = 12
+    /// Several photos: one row 270 tall. One photo: the gallery's whole width, its own shape up to
+    /// 4:5 tall (`singleMaxRatio` = height / width).
     static let galleryHeight: CGFloat = 270
+    static let singleMaxRatio: CGFloat = 1.25
     static let galleryMinWidth: CGFloat = 120
     static let galleryItemGap: CGFloat = 4
     static let galleryCorner: CGFloat = 16   // owner 2026-12-03: softer, continuous (Apple) corners
@@ -133,19 +146,28 @@ enum NewsExpandedMetrics {
     static let cardHeight: CGFloat = 56
     static let cardCorner: CGFloat = 12
     static let cardIcon: CGFloat = 24
-    static let bottomInset: CGFloat = 8
-    /// Right side of the channel line: 6 pt between views, time and the chevron.
+    static let bottomInset: CGFloat = 18
+    /// The channel line: the name, " · 2h" 5 pt after it, the views on the right at least 6 pt away.
     static let metaGap: CGFloat = 6
+    static let ageGap: CGFloat = 5
 
     /// Owner 2026-12-03: bigger and bold, one colour (label), like the reference feed's names.
     static let nameFont = UIFont.systemFont(ofSize: 16, weight: .bold)
-    static let metaFont = UIFont.systemFont(ofSize: 11, weight: .medium)
+    /// " · 2h" right after the name, grey (the picture).
+    static let ageFont = UIFont.systemFont(ofSize: 15, weight: .regular)
     static let forwardFont = UIFont.systemFont(ofSize: 13, weight: .regular)
     static let summaryFont = UIFont.systemFont(ofSize: 15, weight: .regular)
     static let cardTitleFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
     static let cardSubtitleFont = UIFont.systemFont(ofSize: 13, weight: .regular)
 
     static func columnWidth(_ width: CGFloat) -> CGFloat { max(0, width - column - trailing) }
+    /// The photos' room: from the column to 8 pt from the right edge.
+    static func galleryWidth(_ width: CGFloat) -> CGFloat { max(0, width - column - galleryTrailing) }
+
+    /// The channel line's age: "· 2h" (the compact row's age after a middle dot).
+    static func ageText(postMs: Int64, nowMs: Int64) -> String {
+        "\u{00B7} " + NewsAge.string(postMs: postMs, nowMs: nowMs)
+    }
 
     /// The line pitch for the chat's text size: 22 at the default 17 pt (the owner's design).
     static func pitch(for font: UIFont) -> CGFloat { (font.pointSize * 22 / 17).rounded() }
@@ -200,8 +222,8 @@ enum NewsExpandedMetrics {
             above = true
         }
         if !media.isEmpty {
-            let sizes = NewsGalleryMath.sizes(media, column: col)
-            if above { y += galleryGap }
+            let sizes = NewsGalleryMath.sizes(media, column: galleryWidth(width))
+            if above { y += mediaGap }
             var x: CGFloat = 0
             var items: [CGRect] = []
             for s in sizes {
@@ -236,7 +258,7 @@ struct NewsExpandedLayout: Equatable {
     var isSummary = false
     var isCut = false
     var showMore: CGRect?
-    /// The horizontal gallery: full row width (content inset 54 left, 16 right).
+    /// The horizontal gallery: full row width (content inset 68 left, 8 right).
     var gallery: CGRect?
     /// Gallery items in the gallery's content coordinates, the first at x 0.
     var galleryItems: [CGRect] = []
@@ -247,9 +269,9 @@ struct NewsExpandedLayout: Equatable {
     var quote: CGRect?
 }
 
-/// Gallery item sizes (SPEC 8.3). One item: width = min(column, floor(270 x ratio)), at least
-/// min(column, 120); height = min(270, width / ratio). Several: 270 tall, width = clamp(floor(270 x
-/// aspect), 120, column), 4 pt apart.
+/// Gallery item sizes (SPEC 8.3; one photo per the owner's "Full" picture 2026-12-03). One item: the
+/// whole gallery width (floored), height = round(width / ratio) up to round(width x 1.25), at least 1.
+/// Several: 270 tall, width = clamp(floor(270 x aspect), 120, column), 4 pt apart.
 enum NewsGalleryMath {
     static func sizes(_ media: [CGSize], column: CGFloat) -> [CGSize] {
         guard !media.isEmpty, column > 0 else { return [] }
@@ -258,9 +280,8 @@ enum NewsGalleryMath {
         func ratio(_ s: CGSize) -> CGFloat { s.width > 0 && s.height > 0 ? s.width / s.height : 1 }
         if media.count == 1 {
             let r = ratio(media[0])
-            var w = min(column, (h * r).rounded(.down))
-            w = max(w, min(column, minW))
-            let height = min(h, (w / r).rounded())
+            let w = column.rounded(.down)
+            let height = min((w * NewsExpandedMetrics.singleMaxRatio).rounded(), (w / r).rounded())
             return [CGSize(width: w, height: max(1, height))]
         }
         return media.map { m in

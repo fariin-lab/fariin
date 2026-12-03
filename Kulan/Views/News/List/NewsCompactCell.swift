@@ -2,7 +2,7 @@ import UIKit
 
 /// ONE COMPACT NEWS ROW (newsfeed SPEC 8.2, owner A/A/A 2026-12-02): 16 pt avatar, name, verified
 /// seal, short age right after the name ("3h", live), up to 3 lines of grey text (or the summary),
-/// the views line under the text (stage 2, owner pick "Views C": eye + views, top reaction + count),
+/// the views line under the text (stage 2, owner pick "Views C": bar-chart icon + views, top reaction + count),
 /// an 82 pt thumbnail on the right, a hairline under it, and in Added a 6 pt unread dot. Frames come
 /// from `NewsRowMetrics`; the controller measured the line count, so the row is never re-measured here.
 /// Everything draws inside `root`, which moves into the secure canvas for No Screenshots channels.
@@ -59,8 +59,8 @@ final class NewsCompactCell: UICollectionViewCell {
         highlight.isUserInteractionEnabled = false
         root.addSubview(highlight)
 
-        // The channel squircle, as channels are drawn everywhere else (`NewsChannelFace`).
-        NewsChannelFace.shape(avatarView, side: NewsRowMetrics.avatar)
+        // Round, as in the owner's News pictures (2026-12-03); the face itself is `NewsChannelFace`'s.
+        NewsChannelFace.shape(avatarView, side: NewsRowMetrics.avatar, round: true)
         root.addSubview(avatarView)
 
         nameLabel.font = NewsRowMetrics.nameFont

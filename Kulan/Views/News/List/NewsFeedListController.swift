@@ -2750,8 +2750,8 @@ enum NewsListRow: Hashable {
         } else {
             v = avatarPool.popLast() ?? {
                 let n = UIImageView()
-                // The channel squircle, as channels are drawn everywhere else (`NewsChannelFace`).
-                NewsChannelFace.shape(n, side: NewsExpandedMetrics.avatar)
+                // Round, as in the owner's News pictures (2026-12-03); the face is `NewsChannelFace`'s.
+                NewsChannelFace.shape(n, side: NewsExpandedMetrics.avatar, round: true)
                 n.isAccessibilityElement = false
                 return n
             }()

@@ -413,13 +413,16 @@ final class NewsLayoutTests: XCTestCase {
         let col: CGFloat = 323
         XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 800, height: 600)], column: col),
                        [CGSize(width: 323, height: 242)])
+        // One item takes the whole width, its own shape up to 4:5 tall (owner's "Full" picture).
         XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 600, height: 800)], column: col),
-                       [CGSize(width: 202, height: 269)])
-        // A very tall single item: at least 120 wide, at most 270 tall.
+                       [CGSize(width: 323, height: 404)])
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 1000, height: 1050)], column: col),
+                       [CGSize(width: 323, height: 339)])
+        // A very tall single item: capped at 4:5.
         XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 100, height: 1000)], column: col),
-                       [CGSize(width: 120, height: 270)])
+                       [CGSize(width: 323, height: 404)])
         // Unknown size: square.
-        XCTAssertEqual(NewsGalleryMath.sizes([CGSize.zero], column: col), [CGSize(width: 270, height: 270)])
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize.zero], column: col), [CGSize(width: 323, height: 323)])
         // Several: 270 tall, width clamped to 120 ... column.
         XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 800, height: 600), CGSize(width: 100, height: 1000),
                                               CGSize(width: 4000, height: 1000)], column: col),
@@ -430,11 +433,11 @@ final class NewsLayoutTests: XCTestCase {
     func testExpandedTextRow() {
         let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 3, summary: false, expanded: false,
                                            pitch: 22, media: [], hasCard: false)
-        XCTAssertEqual(l.channelLine, CGRect(x: 54, y: 6, width: 323, height: 18))
-        XCTAssertEqual(l.text, CGRect(x: 54, y: 27, width: 323, height: 66))
+        XCTAssertEqual(l.channelLine, CGRect(x: 68, y: 6, width: 309, height: 18))
+        XCTAssertEqual(l.text, CGRect(x: 68, y: 25, width: 309, height: 66))
         XCTAssertFalse(l.isCut)
         XCTAssertNil(l.showMore)
-        XCTAssertEqual(l.height, 101)
+        XCTAssertEqual(l.height, 109)
     }
 
     func testExpandedCutAtTenLinesWithShowMore() {
@@ -443,13 +446,13 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertTrue(cut.isCut)
         XCTAssertEqual(cut.textLines, 10)
         XCTAssertEqual(cut.text?.height, 220)
-        XCTAssertEqual(cut.showMore, CGRect(x: 54, y: 249, width: 323, height: 22))
-        XCTAssertEqual(cut.height, 279)
+        XCTAssertEqual(cut.showMore, CGRect(x: 68, y: 247, width: 309, height: 22))
+        XCTAssertEqual(cut.height, 287)
         let open = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 12, summary: false, expanded: true,
                                               pitch: 22, media: [], hasCard: false)
         XCTAssertFalse(open.isCut)
         XCTAssertNil(open.showMore)
-        XCTAssertEqual(open.height, 299)
+        XCTAssertEqual(open.height, 307)
         // Exactly ten lines is not cut.
         let ten = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 10, summary: false, expanded: false,
                                              pitch: 22, media: [], hasCard: false)
@@ -460,14 +463,14 @@ final class NewsLayoutTests: XCTestCase {
     func testExpandedReplyAndQuote() {
         let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false, expanded: false,
                                            pitch: 22, media: [], hasCard: false, reply: 44, quote: 100)
-        XCTAssertEqual(l.reply, CGRect(x: 54, y: 27, width: 323, height: 44))
-        XCTAssertEqual(l.text, CGRect(x: 54, y: 77, width: 323, height: 22))
-        XCTAssertEqual(l.quote, CGRect(x: 54, y: 105, width: 323, height: 100))
-        XCTAssertEqual(l.height, 213)
+        XCTAssertEqual(l.reply, CGRect(x: 68, y: 25, width: 309, height: 44))
+        XCTAssertEqual(l.text, CGRect(x: 68, y: 75, width: 309, height: 22))
+        XCTAssertEqual(l.quote, CGRect(x: 68, y: 103, width: 309, height: 100))
+        XCTAssertEqual(l.height, 221)
         // A quote with no words of its own: the card where the text would be.
         let bare = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false, expanded: false,
                                               pitch: 22, media: [], hasCard: false, quote: 100)
-        XCTAssertEqual(bare.quote?.minY, 27)
+        XCTAssertEqual(bare.quote?.minY, 25)
         XCTAssertNil(bare.reply)
         // Compact: the box 6 pt under the text, the views line under the box.
         XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 1, hasThumb: false, quote: 40), 126)
@@ -478,45 +481,52 @@ final class NewsLayoutTests: XCTestCase {
     func testExpandedForwardedLineMovesTheText() {
         let l = NewsExpandedMetrics.layout(width: 393, forwarded: true, textLines: 1, summary: false, expanded: false,
                                            pitch: 22, media: [], hasCard: false)
-        XCTAssertEqual(l.forward, CGRect(x: 54, y: 28, width: 323, height: 16))
+        XCTAssertEqual(l.forward, CGRect(x: 68, y: 28, width: 309, height: 16))
         XCTAssertEqual(l.text?.minY, 45)
-        XCTAssertEqual(l.height, 75)
+        XCTAssertEqual(l.height, 85)
     }
 
     func testExpandedSummaryCardAndEmptyRows() {
         let summary = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: true,
                                                  expanded: false, pitch: 22, media: [], hasCard: false)
         XCTAssertTrue(summary.isSummary)
-        XCTAssertEqual(summary.text, CGRect(x: 54, y: 27, width: 323, height: 20))
-        XCTAssertEqual(summary.height, 55)
+        XCTAssertEqual(summary.text, CGRect(x: 68, y: 25, width: 309, height: 20))
+        XCTAssertEqual(summary.height, 63)
         let card = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                               expanded: false, pitch: 22, media: [], hasCard: true)
-        XCTAssertEqual(card.card, CGRect(x: 54, y: 27, width: 323, height: 56))
-        XCTAssertEqual(card.height, 91)
-        // Nothing to show still fits the 36 pt avatar.
+        XCTAssertEqual(card.card, CGRect(x: 68, y: 25, width: 309, height: 56))
+        XCTAssertEqual(card.height, 99)
+        // Nothing to show still fits the 46 pt avatar (8 + 46 + 18).
         let empty = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                                expanded: false, pitch: 22, media: [], hasCard: false)
-        XCTAssertEqual(empty.height, 49)
+        XCTAssertEqual(empty.height, 72)
     }
 
     func testExpandedGalleryRows() {
         let photo = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                                expanded: false, pitch: 22, media: [CGSize(width: 800, height: 600)],
                                                hasCard: false)
-        XCTAssertEqual(photo.gallery, CGRect(x: 0, y: 27, width: 393, height: 242))
-        XCTAssertEqual(photo.galleryItems, [CGRect(x: 0, y: 0, width: 323, height: 242)])
-        XCTAssertEqual(photo.galleryContentWidth, 323)
-        XCTAssertEqual(photo.height, 277)
+        // One photo: from the column (68) to 8 pt from the right edge, 317 wide.
+        XCTAssertEqual(photo.gallery, CGRect(x: 0, y: 25, width: 393, height: 238))
+        XCTAssertEqual(photo.galleryItems, [CGRect(x: 0, y: 0, width: 317, height: 238)])
+        XCTAssertEqual(photo.galleryContentWidth, 317)
+        XCTAssertEqual(photo.height, 281)
         let album = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
                                                expanded: false, pitch: 22,
                                                media: [CGSize(width: 800, height: 600), CGSize(width: 600, height: 800)],
                                                hasCard: false)
-        // 6 pt under the text, items 4 pt apart.
-        XCTAssertEqual(album.gallery, CGRect(x: 0, y: 55, width: 393, height: 270))
-        XCTAssertEqual(album.galleryItems, [CGRect(x: 0, y: 0, width: 323, height: 270),
-                                            CGRect(x: 327, y: 0, width: 202, height: 270)])
-        XCTAssertEqual(album.galleryContentWidth, 529)
-        XCTAssertEqual(album.height, 333)
+        // 12 pt under the text, items 4 pt apart.
+        XCTAssertEqual(album.gallery, CGRect(x: 0, y: 59, width: 393, height: 270))
+        XCTAssertEqual(album.galleryItems, [CGRect(x: 0, y: 0, width: 317, height: 270),
+                                            CGRect(x: 321, y: 0, width: 202, height: 270)])
+        XCTAssertEqual(album.galleryContentWidth, 523)
+        XCTAssertEqual(album.height, 347)
+    }
+
+    /// The channel line's age: the compact age after a middle dot (no clock time).
+    func testExpandedAgeText() {
+        XCTAssertEqual(NewsExpandedMetrics.ageText(postMs: 0, nowMs: 2 * 3_600_000), "\u{00B7} 2h")
+        XCTAssertEqual(NewsExpandedMetrics.ageText(postMs: 0, nowMs: 6 * 60_000), "\u{00B7} 6m")
     }
 
     func testExpandedPitchFollowsTheChatTextSize() {
@@ -583,20 +593,20 @@ final class NewsLayoutTests: XCTestCase {
 
     func testFloatingAvatarSlotStickAndPark() {
         // In its slot while the run's top is on screen.
-        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 0), 105)
-        // Stuck 5 pt under the visible top while the run passes.
-        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 300), 305)
-        // Parked at the run's end (8 pt bottom inset, 36 pt avatar) and leaving with it.
-        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 480), 456)
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 0), 108)
+        // Stuck 8 pt under the visible top while the run passes.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 300), 308)
+        // Parked at the run's end (18 pt bottom inset, 46 pt avatar) and leaving with it.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 480), 436)
         // A run shorter than the avatar never moves.
-        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 140, visibleTop: 120), 105)
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 140, visibleTop: 120), 108)
     }
 
     func testGalleryPushesTheAvatarAtMostTheColumn() {
         XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 0), 0)
         XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: -5), 0)
         XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 20), -20)
-        XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 300), -54)
+        XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 300), -68)
     }
 
     // MARK: Mode change anchor (8.5)
