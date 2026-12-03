@@ -261,7 +261,11 @@ struct PublicGroupSheet: View {
         if let p = preview {
             groupBody(p)
         } else if let why = refusedText {
-            message(symbol: "person.3", why)
+            // Never a dead end (owner 2026-12-03): the words, then a way back to where the tap came from.
+            VStack(spacing: 16) {
+                message(symbol: "person.3", why)
+                capsuleButton("Go Back", enabled: true) { dismiss() }
+            }
         } else if let why = failedText {
             VStack(spacing: 16) {
                 message(symbol: "wifi.exclamationmark", why)
@@ -463,6 +467,16 @@ struct PublicGroupSheet: View {
             // (`askAgainWhileLocked` stops while `refusal` is set).
             let peekSaidYes = await earlyPeek.value == true
             guard !Task.isCancelled else { return }
+            // ⛔ GONE: MADE PRIVATE OR DELETED (owner 2026-12-03, a Recent channel the panel had
+            // deleted). Nothing of it is left to show from outside: no card from a kept copy, no
+            // locked chat with a grey Follow, only the plain page with its words and Go Back.
+            if !peekSaidYes, GroupDirectory.isGone(cid: target.cid ?? preview?.cid, name: target.name) {
+                refusedText = why
+                provisionalGuest = false
+                guest = nil
+                preview = nil
+                return
+            }
             refusedText = why
             guest?.refusal = why
             // Any readable visitor page, not only one drawn before the peek: a refusal locks it,
