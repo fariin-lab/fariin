@@ -375,15 +375,19 @@ import UIKit.UIGestureRecognizerSubclass
         content.transform = abs(x) < 0.01 ? .identity : CGAffineTransform(translationX: x, y: 0)
         offsetChanged(x)
 
-        // The moving row never draws outside its own row (the neighbours stay clean).
+        // The moving row never draws outside its own row (the neighbours stay clean). The clip goes on
+        // the view holding `content` (the cell's contentView), not on `host`: the Full row writes the
+        // cell's own clip for Show more's height pass and on reuse, and a save/restore here put back
+        // a stale value over those writes.
+        let clipView = content.superview ?? host
         if abs(x) > 0.5 {
             if !clipping {
-                clipWas = host.clipsToBounds
-                host.clipsToBounds = true
+                clipWas = clipView.clipsToBounds
+                clipView.clipsToBounds = true
                 clipping = true
             }
         } else if clipping {
-            host.clipsToBounds = clipWas
+            clipView.clipsToBounds = clipWas
             clipping = false
         }
 
