@@ -120,8 +120,12 @@ import StoryUI
     /// picture, name right under the card. The News page differs ONLY in size (`fourAcross`).
     static func rowH(rowWidth: CGFloat, fourAcross: Bool) -> CGFloat {
         let w = cardW(rowWidth: rowWidth, fourAcross: fourAcross)
-        return vPad * 2 + cardH(cardW: w, fourAcross: fourAcross) + labelGap + labelH
+        return vPad * 2 + cardH(cardW: w, fourAcross: fourAcross) + labelGapFor(fourAcross: fourAcross) + labelH
     }
+
+    /// NEWS PAGE: the name sits 11 pt under the card (its capitals about 14 pt down), as in the
+    /// owner's 2026-12-03 News pictures; the chat list and the grid keep 6.
+    static func labelGapFor(fourAcross: Bool) -> CGFloat { fourAcross ? 11 : labelGap }
 
     /// NEWS PAGE: the card is 1.55 tall for its width, the owner's design (his 2026-12-03 picture of
     /// the News strip). The chat list and the Stories grid keep 1.46 (`cardH(cardW:)`).
@@ -1291,7 +1295,7 @@ final class StoryCardUIView: UIControl {
                                       width: s, height: s)
         }
 
-        nameLabel.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGap,
+        nameLabel.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGapFor(fourAcross: fourAcross),
                                  width: w, height: StoryRowMetrics.labelH)
         didLayoutOnce = true
         publishRect()
@@ -1472,7 +1476,8 @@ final class StoryUploadingCardUIView: UIView {
                                     clockwise: true).cgPath
         CATransaction.commit()
 
-        label.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGap, width: w, height: StoryRowMetrics.labelH)
+        label.frame = CGRect(x: 0, y: h + StoryRowMetrics.labelGapFor(fourAcross: fourAcross), width: w,
+                             height: StoryRowMetrics.labelH)
         startSpin()
         MediaOpenRects.capture(MediaOpenRects.key(.storyRow, StoryDoor.uploadingSourceKey),
                                heroBox.convert(heroBox.bounds, to: nil),
@@ -1829,8 +1834,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
 
     private func layoutCards(removing gone: [String], fresh: Set<String> = [], animated: Bool) {
         let w = StoryRowMetrics.cardW(rowWidth: rowWidth, fourAcross: fourAcross)
-        let h = StoryRowMetrics.cardH(cardW: w, fourAcross: fourAcross) + StoryRowMetrics.labelGap
-            + StoryRowMetrics.labelH
+        let h = StoryRowMetrics.cardH(cardW: w, fourAcross: fourAcross)
+            + StoryRowMetrics.labelGapFor(fourAcross: fourAcross) + StoryRowMetrics.labelH
         let y = StoryRowMetrics.vPad
 
         func place(_ v: UIView, at index: Int) {
