@@ -2475,7 +2475,7 @@ service cloud.firestore {
             && (!('stkVideoUrl' in d)
                 || (d.stkVideoUrl is string && d.stkVideoUrl.size() <= 512
                     && (d.stkVideoUrl.matches('https://[a-z0-9.-]+/stk/(u|pub)/.+')
-                        || d.stkVideoUrl.matches('https://firebasestorage[.]googleapis[.]com/.+')
+                        || d.stkVideoUrl.matches('https://firebasestorage[.]googleapis[.]com(:443)?/.+')
                         || d.stkVideoUrl.matches('r2:chat/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9][A-Za-z0-9.-]{0,104}'))))
             && (!('stkVideoEnc' in d)
                 || (d.stkVideoEnc is map && d.stkVideoEnc.keys().hasOnly(['n'])
