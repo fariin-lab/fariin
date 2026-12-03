@@ -386,6 +386,23 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         }
     }
 
+    // MARK: Channel tap (owner 2026-12-03)
+
+    /// Where a tap on the channel name opens the channel, in this cell's coordinates: the name with
+    /// 8 pt either side, down to the first part under the channel line (a tap there stays the post's),
+    /// up to 44 tall by reaching into the row's top and, by `reachAbove`, the empty gap the row above
+    /// ends with. Nil with no post or no name. (The avatar floats on the list: the list hits it.)
+    func channelHitRect(reachAbove: CGFloat) -> CGRect? {
+        guard post != nil, !nameLabel.isHidden, nameLabel.bounds.width > 0 else { return nil }
+        let name = nameLabel.frame   // in `root`
+        let under = [shape.forward, shape.reply, shape.text, shape.showMore, shape.gallery, shape.card, shape.quote]
+            .compactMap { $0?.minY }.filter { $0 >= name.midY }.min() ?? root.bounds.height
+        let bottom = max(name.maxY, under)
+        let top = max(-max(0, reachAbove), min(name.minY, bottom - 44))
+        let r = CGRect(x: name.minX - 8, y: top, width: name.width + 16, height: bottom - top)
+        return root.convert(r, to: self)
+    }
+
     // MARK: Floating avatar hand-off
 
     /// How far the gallery is scrolled from its rest (0 at rest).

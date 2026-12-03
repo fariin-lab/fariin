@@ -186,6 +186,10 @@ enum NewsListRow: Hashable {
 
     // Pinch (SPEC 8.5 [M50], ANIMATIONS 3).
     private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    /// A tap on a row's channel avatar or name opens the channel's profile, not the post (owner
+    /// 2026-12-03). It only takes touches that land there (`channelPost(at:)`), and when it fires the
+    /// row's own select is cancelled.
+    private lazy var channelTap = UITapGestureRecognizer(target: self, action: #selector(channelTapped(_:)))
     private var pinchArmed = true
     private var pinchFolded = false
     /// Where the pinch's fold left the list: the field comes back only if the list still rests there.
@@ -348,7 +352,8 @@ enum NewsListRow: Hashable {
         skeleton.isHidden = true
         cv.addSubview(skeleton)
 
-        // Above every row (cells are added under it as they appear), never touched: taps reach the row.
+        // Above every row (cells are added under it as they appear), never touched: taps reach the
+        // row, and a tap on an avatar is found by `channelTap` from the avatar's frame.
         avatarLayer.isUserInteractionEnabled = false
         avatarLayer.accessibilityElementsHidden = true
         avatarLayer.layer.zPosition = 10
@@ -357,6 +362,8 @@ enum NewsListRow: Hashable {
 
         pinch.delegate = self
         cv.addGestureRecognizer(pinch)
+        channelTap.delegate = self
+        cv.addGestureRecognizer(channelTap)
 
         // The pull drop: over the list, under the pill and the shutter; it never takes a touch.
         dropClip.clipsToBounds = true
@@ -1430,11 +1437,53 @@ enum NewsListRow: Hashable {
         NewsOpenRouter.openPost(target, surface: surface, push: router.push)
     }
 
-    /// `action`: `open_channel` when the person asked for the channel itself (VoiceOver's "Open
-    /// channel"); a tap on the row is `open_post`.
+    /// A tap on the row opens the post (`open_post`).
     private func openPost(_ p: NewsPost, action: NewsEventAction = .open_post) {
         guard !morphing, shutterTarget == nil, touchAllowed(p), let router else { return }
         NewsOpenRouter.openPost(p, surface: surface, action: action, push: router.push)
+    }
+
+    /// The row's channel avatar or name, or VoiceOver's "Open channel" (owner 2026-12-03): the
+    /// channel's profile (`open_channel`), with the row tap's guards.
+    private func openChannel(_ p: NewsPost) {
+        guard !morphing, shutterTarget == nil, touchAllowed(p), let router else { return }
+        NewsOpenRouter.openChannel(p, surface: surface, push: router.push)
+    }
+
+    @objc private func channelTapped(_ g: UITapGestureRecognizer) {
+        guard g.state == .ended, let p = channelPost(at: g.location(in: collectionView)) else { return }
+        openChannel(p)
+    }
+
+    /// The post whose channel avatar or name is under `point` (collection view coordinates), nil
+    /// anywhere else and while a mode change or the shutter runs. Full: the floating avatars first
+    /// (drawn over the rows), then each row's name; Compact: each row's avatar + name.
+    private func channelPost(at point: CGPoint) -> NewsPost? {
+        guard shutterTarget == nil, !morphing, flightAvatars.isEmpty else { return nil }
+        let cv = collectionView
+        if mode == .expanded, !avatarLayer.isHidden {
+            for (key, v) in avatarViews where !v.isHidden && v.alpha > 0.01 {
+                guard avatarLayer.convert(v.frame, to: cv).insetBy(dx: -4, dy: -4).contains(point) else { continue }
+                if let p = rows[key]?.post { return p }
+            }
+        }
+        for cell in cv.visibleCells where !cell.isHidden {
+            guard let row = cell as? NewsSwipeRow, let p = row.post, let ip = cv.indexPath(for: cell) else { continue }
+            // The empty gap at the foot of the row above is free to reach into; anything else is not.
+            let above = ip.item > 0 && cv.cellForItem(at: IndexPath(item: ip.item - 1, section: ip.section)) is NewsSwipeRow
+            let hit: CGRect?
+            if let c = cell as? NewsExpandedCell {
+                hit = c.channelHitRect(reachAbove: above ? NewsExpandedMetrics.bottomInset - 2 : 0)
+            } else if let c = cell as? NewsCompactCell {
+                hit = c.channelHitRect(reachAbove: above ? NewsRowMetrics.bottomInset - 1 : 0)
+            } else {
+                hit = nil
+            }
+            guard let r = hit, cell.convert(r, to: cv).contains(point) else { continue }
+            if let id = dataSource.itemIdentifier(for: ip), isLeavingRow(id) { return nil }
+            return p
+        }
+        return nil
     }
 
     /// SPEC 8.7 tap order: a leaving row ignores taps [M53]; with a row swiped open, a tap anywhere
@@ -1572,7 +1621,7 @@ enum NewsListRow: Hashable {
             })
         }
         out.append(UIAccessibilityCustomAction(name: "Open channel") { [weak self] _ in
-            self?.openPost(p, action: .open_channel)
+            self?.openChannel(p)
             return true
         })
         if case .feed = content { out.append(refreshAccessibilityAction()) }
@@ -2520,10 +2569,25 @@ enum NewsListRow: Hashable {
     // MARK: Pinch (SPEC 8.5 [M50], ANIMATIONS 3)
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g === channelTap { return channelPost(at: g.location(in: collectionView)) != nil }
         guard g === pinch else { return true }
         // No pinch over search results, during the shutter, or with nothing to scale.
         guard case .feed = content, shutterTarget == nil, postCount > 0, !searchFieldActive else { return false }
         return true
+    }
+
+    /// The channel tap only takes a touch that starts on a channel avatar or name.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard g === channelTap else { return true }
+        return channelPost(at: touch.location(in: collectionView)) != nil
+    }
+
+    /// A floating avatar drawn over a row's gallery: its tap wins over the gallery item's under it.
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard g === channelTap, other is UITapGestureRecognizer, let v = other.view,
+              v !== collectionView else { return false }
+        return v.isDescendant(of: collectionView)
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {

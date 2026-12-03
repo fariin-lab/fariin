@@ -260,6 +260,17 @@ struct NewsStoriesPage: View {
             })
             .id(t.id)
             .environment(\.chatPushesInOwnStack, true)
+        case let .channelInfo(cid):
+            // A row's avatar or name (owner 2026-12-03): the page the channel's chat header opens.
+            // No chat under it here, so it closes itself on Unfollow (`fromStory`) instead of
+            // leaving a page about a channel already gone from the follow list.
+            if OfficialChannel.isOfficial(cid) {
+                OfficialChatInfoView().id(cid)
+            } else {
+                GroupInfoView(cid: cid, fromStory: true)
+                    .id(cid)
+                    .environment(\.chatPushesInOwnStack, true)
+            }
         }
     }
 }
