@@ -219,13 +219,15 @@ final class ArticleMedia {
         return (ref, slot.name)
     }
 
-    /// Uploads a cover under a freshly issued name through the channel-photo backend switch. Returns
-    /// the reference for `cover.k` (`r2:...` or the Storage download URL).
+    /// Uploads a cover under a freshly issued name, always to R2 like the body pictures (bug hunt
+    /// 2026-12-03 M4: a Storage cover was readable by any signed-in account). Returns the `r2:` ref
+    /// for `cover.k`. Old Storage covers keep loading through their download URL.
     func uploadCover(_ data: Data, cid: String, aid: String, progressId: String? = nil) async throws -> (ref: String, name: String) {
         await gate.acquire()
         defer { Task { await gate.release() } }
         let slot = try await ArticleService.mediaSlot(cid: cid, aid: aid, cover: true)
-        let ref = try await ChatService.uploadEncrypted(data, to: slot.path, progressId: progressId)
+        let ref = try await R2Media.upload(data, path: slot.path, contentType: "application/octet-stream",
+                                           progressId: progressId)
         DiskImageCache.shared.storeBytes(data, for: ref)
         DiagLog.add("ARTICLE# cover up cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) name=\(slot.name) bytes=\(data.count)")
         return (ref, slot.name)
