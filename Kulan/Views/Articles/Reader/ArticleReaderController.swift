@@ -98,6 +98,18 @@ final class ArticleReaderController: UIViewController {
     /// Held strongly: a presented controller keeps its transitioning delegate weakly.
     private let viewerTransition = ArticleViewerTransition()
 
+    // MARK: Protection (bughunt-1203 H1, M1)
+
+    /// The public preview's Disable Sharing fields, when the channel's own document cannot be read
+    /// (a visitor of a public channel). nil = not asked or not answered.
+    private var previewProtection: ArticleReaderProtection?
+    /// Owns the secure canvas: the canvas is only secure while its field exists.
+    private let captureField = UITextField()
+    private var captureCanvas: UIView?
+    private var captureOn = false
+    /// Shown in place of the article while the screen is recorded or mirrored.
+    private let capturedNote = UILabel()
+
     /// The system's swipe-to-close only at the very top of the article.
     var allowsInteractiveClose: Bool {
         guard isViewLoaded else { return true }
@@ -150,6 +162,7 @@ final class ArticleReaderController: UIViewController {
         chrome.frame = view.bounds
         chrome.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(chrome)
+        setUpCapture()
         applyColours()
         updateChannelChrome()
 
@@ -680,10 +693,24 @@ final class ArticleReaderController: UIViewController {
         Task { [weak self] in
             guard let self else { return }
             let ref = FirestoreHub.db.collection("conversations").document(self.cid)
-            guard let snap = try? await ref.getDocument(), snap.exists, let data = snap.data() else { return }
+            let snap: DocumentSnapshot
+            do {
+                snap = try await ref.getDocument()
+            } catch {
+                // Not readable by a visitor of a public channel (not a member, not a follower): the
+                // public preview carries the same switches. Offline or anything else: nothing is
+                // known, and the reader stays protected until it is (bughunt-1203 M1).
+                let ns = error as NSError
+                if ns.domain == FirestoreErrorDomain, ns.code == FirestoreErrorCode.permissionDenied.rawValue {
+                    await self.loadPreviewProtection()
+                }
+                return
+            }
+            guard snap.exists, let data = snap.data() else { return }
             let conv = Conversation(id: snap.documentID, data: data)
             guard self.conversation == nil else { return }
             self.conversation = conv
+            self.applyCaptureProtection()
             self.accent = Self.accent(for: conv)
             if conv.fariinLocked, self.phase != .deleted, self.phase != .removed {
                 self.bodyTask?.cancel()
@@ -1445,8 +1472,10 @@ extension ArticleReaderController: ArticleReaderChromeDelegate, UIPopoverPresent
 
 extension ArticleReaderController: ArticleReaderCellHost {
     var readerProtected: Bool {
-        guard let c = conversation else { return false }
-        return c.noForwarding || c.restrictedBy.values.contains(true)
+        // ⛔ UNKNOWN IS PROTECTED (bughunt-1203 M1): opened from a link, a quote card or a News-only
+        // follow, the channel may not be loaded yet, or its read may fail. The chat fails closed
+        // there (ChatRestrictions.isOn); so does the reader, until the channel says otherwise.
+        knownProtection?.share ?? true
     }
 
     func readerOpenLink(_ url: String, visibleText: String) {
@@ -1799,5 +1828,113 @@ final class ArticleViewerTransition: NSObject, UIViewControllerTransitioningDele
             if done { from.removeFromSuperview() } else { from.alpha = 1 }
             ctx.completeTransition(done)
         })
+    }
+}
+
+// MARK: - Protection (bughunt-1203 H1, M1)
+
+/// What a channel's Protect Content means for the reader. `share`: no Share, Copy link, Copy or
+/// Quote. `capture`: the article is drawn in the secure canvas and hidden from recordings.
+struct ArticleReaderProtection: Equatable {
+    var share: Bool
+    var capture: Bool
+}
+
+extension ArticleReaderController {
+    /// The channel's protection as far as this phone knows it: the document the reader read or was
+    /// handed, the chat list's or a follow's copy, else the public preview. nil = nothing known yet.
+    fileprivate var knownProtection: ArticleReaderProtection? {
+        if let c = conversation ?? ArticleOpener.knownConversation(cid) ?? ChannelFollows.shared.liveDoc(cid) {
+            let anyone = c.restrictedBy.values.contains(true)
+            return ArticleReaderProtection(share: c.noForwarding || anyone, capture: c.isRestricted || anyone)
+        }
+        if let p = previewProtection { return p }
+        if let p = GroupDirectory.cachedPreview(name: nil, cid: cid) {
+            return ArticleReaderProtection(share: p.noForwarding, capture: p.noForwarding || p.noSaving)
+        }
+        return nil
+    }
+
+    /// The channel document could not be read: ask the public preview (the visitor's copy of the
+    /// same switches). No answer keeps the reader protected.
+    fileprivate func loadPreviewProtection() async {
+        guard case .found(let p) = await GroupDirectory.preview(name: nil, cid: cid), conversation == nil else { return }
+        previewProtection = ArticleReaderProtection(share: p.noForwarding, capture: p.noForwarding || p.noSaving)
+        applyCaptureProtection()
+        lookChanged()
+    }
+
+    /// ⛔ THE CHAT'S SHIELD ON THE ARTICLE (bughunt-1203 H1): a protected channel's article was
+    /// recorded and screenshotted in full while its chat and News rows were hidden. Same two halves
+    /// as the chat's message list (`NativeMessageList.setCaptureProtected`): the list moves into the
+    /// secure text field's canvas (left out of screenshots, as far as iOS allows) and is hidden while
+    /// the screen is recorded or mirrored (guaranteed). The chrome stays outside, as the chat's
+    /// header and composer do.
+    fileprivate func setUpCapture() {
+        capturedNote.text = "Protected content"
+        capturedNote.font = .preferredFont(forTextStyle: .body)
+        capturedNote.adjustsFontForContentSizeCategory = true
+        capturedNote.textAlignment = .center
+        capturedNote.numberOfLines = 0
+        capturedNote.isHidden = true
+        capturedNote.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(capturedNote, at: 0)
+        NSLayoutConstraint.activate([
+            capturedNote.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 32),
+            capturedNote.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -32),
+            capturedNote.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        observers.append(NotificationCenter.default.addObserver(forName: UIScreen.capturedDidChangeNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyRecordingHide() }
+        })
+        applyCaptureProtection()
+    }
+
+    /// Moves the list into the secure canvas or back out, for the protection as it is now.
+    fileprivate func applyCaptureProtection() {
+        guard isViewLoaded else { return }
+        let on = knownProtection?.capture ?? true
+        if on != captureOn {
+            if on {
+                if captureCanvas == nil, let canvas = SecureCanvas.of(captureField) {
+                    canvas.subviews.forEach { $0.removeFromSuperview() }
+                    canvas.isUserInteractionEnabled = true
+                    captureCanvas = canvas
+                }
+                // No canvas from UIKit: shown unshielded, as the chat does; recording still hides it.
+                if let canvas = captureCanvas, collectionView.superview === view {
+                    let index = view.subviews.firstIndex(of: collectionView) ?? 0
+                    collectionView.removeFromSuperview()
+                    canvas.removeFromSuperview()
+                    // Frames, as the list itself: its bounds are read in viewDidLayoutSubviews and
+                    // must follow the sheet's size at once.
+                    canvas.translatesAutoresizingMaskIntoConstraints = true
+                    canvas.frame = view.bounds
+                    canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    canvas.autoresizesSubviews = true
+                    // At the list's own place: under the chrome, never on top of it.
+                    view.insertSubview(canvas, at: index)
+                    collectionView.frame = canvas.bounds
+                    canvas.addSubview(collectionView)
+                }
+            } else if let canvas = captureCanvas, collectionView.superview === canvas {
+                let index = view.subviews.firstIndex(of: canvas) ?? 0
+                collectionView.removeFromSuperview()
+                canvas.removeFromSuperview()
+                collectionView.frame = view.bounds
+                view.insertSubview(collectionView, at: index)
+            }
+            captureOn = on
+        }
+        applyRecordingHide()
+    }
+
+    /// The guaranteed half: nothing of the article is drawn while the screen is recorded or mirrored.
+    fileprivate func applyRecordingHide() {
+        let hide = captureOn && UIScreen.main.isCaptured
+        collectionView.isHidden = hide
+        capturedNote.textColor = theme.palette.secondary
+        capturedNote.isHidden = !hide
     }
 }

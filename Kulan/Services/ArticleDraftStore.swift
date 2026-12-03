@@ -401,7 +401,14 @@ enum ArticleDraftStore {
         case .draft(_, let draft):
             if let mine, mine.hasChangesOnlyHere, let base = mine.drev {
                 let s = resume(mine)
-                if draft.drev > base { s.raiseConflict(ArticleConflict(savedAt: draft.savedAt, savedByName: nil, dev: draft.dev)) }
+                // Not the copy this phone's text was based on: another device saved it (newer drev),
+                // or it published an update and the server made a NEW working copy from the new live
+                // version (new baseRev, drev back to 1). Either way the conflict alert now, never a
+                // stale save or an Update over the other device's version later (bughunt-1203 M5).
+                let baseMoved = mine.baseRev != nil && draft.baseRev != nil && mine.baseRev != draft.baseRev
+                if draft.drev != base || baseMoved {
+                    s.raiseConflict(ArticleConflict(savedAt: draft.savedAt, savedByName: nil, dev: draft.dev))
+                }
                 return .session(s)
             }
             if let mine { ArticleDraftStore.remove(mine) }
