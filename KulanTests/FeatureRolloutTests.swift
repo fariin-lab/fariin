@@ -51,6 +51,22 @@ final class FeatureRolloutTests: XCTestCase {
         XCTAssertEqual(RolloutRule(r.stored), r)
     }
 
+    func testDeviceLocationCountryMatchesServer() {
+        XCTAssertEqual(MyCountry.countryFromLocation("Mogadishu, Somalia"), "SO")
+        XCTAssertEqual(MyCountry.countryFromLocation("Nairobi, Kenya"), "KE")
+        XCTAssertEqual(MyCountry.countryFromLocation("London, United Kingdom"), "GB")
+        XCTAssertEqual(MyCountry.countryFromLocation("City, SO"), "SO")
+        // Current codes, never the withdrawn ones (server fix 2026-12-03).
+        XCTAssertEqual(MyCountry.countryFromLocation("Berlin, Germany"), "DE")
+        XCTAssertEqual(MyCountry.countryFromLocation("Belgrade, Serbia"), "RS")
+        XCTAssertEqual(MyCountry.countryFromLocation("Hanoi, Vietnam"), "VN")
+        XCTAssertEqual(MyCountry.countryFromLocation("Sana'a, Yemen"), "YE")
+        XCTAssertNil(MyCountry.countryFromLocation("City, ZZ"))
+        XCTAssertNil(MyCountry.countryFromLocation("Somewhere, Atlantis"))
+        XCTAssertNil(MyCountry.countryFromLocation(""))
+        XCTAssertNil(MyCountry.countryFromLocation(nil))
+    }
+
     func testPhoneCountry() {
         XCTAssertEqual(MyCountry.region(forPhone: "+252612345678", locale: nil), "SO")
         XCTAssertEqual(MyCountry.region(forPhone: "+15551234567", locale: "CA"), "CA")
