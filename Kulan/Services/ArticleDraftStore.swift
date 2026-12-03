@@ -861,7 +861,7 @@ enum ArticleDraftStore {
             onEvent?(.notAdmin)
         case .gone?:
             if local.mode == .new {
-                Task { [weak self] in await self?.restoreAfterGone() }
+                Task { [weak self] in await self?.restoreUnlessPublished() }
             } else {
                 readOnly = true
                 readOnlyNote = ArticleReason.gone.text()
@@ -897,6 +897,37 @@ enum ArticleDraftStore {
         status = .saved(d.savedAt)
         writeLocal()
         pumpUploads()
+    }
+
+    /// ART_GONE on a new draft after a Publish whose answer never reached the phone (a timeout, the
+    /// owner's 2026-12-03 case): that publish may have gone through and deleted the draft. Restoring
+    /// then made a second server draft with a new aid and a cleared opId, so the next Publish posted
+    /// the article twice. Ask first: articlePublish answers an aid that is already published with its
+    /// rev before it looks at anything else, and ART_GONE (writing nothing) when the draft is gone.
+    private func restoreUnlessPublished() async {
+        guard local.mode == .new, !deleted, !sending else { return }
+        if let opId = local.pendingOpId, let aid = local.aid {
+            sending = true
+            do {
+                let rev = try await ArticleService.publish(cid: cid, aid: aid, drev: local.drev ?? 1, opId: opId,
+                                                           doc: ArticleCodec.wireDoc(doc, forPublish: true), silent: false)
+                sending = false
+                DiagLog.add("ARTICLE# gone draft was published cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(rev)")
+                finishSent()
+                readOnlyNote = "This article is published."
+                onEvent?(.gone)
+                return
+            } catch {
+                sending = false
+                if ArticleError(error).reason != .gone {
+                    // Can't tell yet (offline): keep everything as it is and ask again later.
+                    status = .savedOnPhone
+                    retryLater()
+                    return
+                }
+            }
+        }
+        await restoreAfterGone()
     }
 
     /// ART_GONE on a new draft that this phone still holds (R17): a fresh server draft, every picture
