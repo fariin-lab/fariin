@@ -135,6 +135,9 @@ struct NewsInterestsAnswer: Codable, Equatable {
     var topics: [NewsTopic]? = nil
     /// The server's rollout answer for the chips (`newsTopics`); nil when it did not say.
     var topicsOn: Bool? = nil
+    /// The topics this account turned off on Filter Topics (2026-12-03, `excluded`); nil from a
+    /// server or a disk copy before them (= none off).
+    var excluded: [NewsTopicKey]? = nil
 }
 
 /// One `newsSign` answer row (SPEC 5.7).
@@ -312,8 +315,14 @@ enum NewsWire {
             }
         }
         let topicsOn: Bool? = d["topicsOn"] == nil ? nil : NewsPostFilter.flag(d["topicsOn"])
+        // `excluded: [Int | "video"]` (Filter Topics with many, 2026-12-03); absent = nil.
+        let excluded: [NewsTopicKey]? = (d["excluded"] as? [Any]).map { rows in
+            var seen = Set<NewsTopicKey>()
+            return rows.compactMap { NewsTopicKey(wire: $0) }.filter { seen.insert($0).inserted }
+        }
         return NewsInterestsAnswer(v: int(d["v"]) ?? 0, list: list, selected: selected,
-                                   ready: NewsPostFilter.flag(d["ready"]), hidden: hidden, topics: topics, topicsOn: topicsOn)
+                                   ready: NewsPostFilter.flag(d["ready"]), hidden: hidden, topics: topics, topicsOn: topicsOn,
+                                   excluded: excluded)
     }
 
     /// The signed links of article covers in a `newsForYou` answer (`card.coverUrl` / `card.exp` next
@@ -406,10 +415,12 @@ enum NewsWire {
         return NewsWire.int(d["accepted"]) ?? 0
     }
 
-    /// `newsInterests` (SPEC 5.6): nil reads the list, else replaces the selection.
-    static func interests(set: [Int]?) async throws -> NewsInterestsAnswer {
+    /// `newsInterests` (SPEC 5.6): nil reads the list, else replaces the selection. `exclude`
+    /// (2026-12-03): replaces the topics turned off on Filter Topics (the whole list, [] = all on).
+    static func interests(set: [Int]?, exclude: [NewsTopicKey]? = nil) async throws -> NewsInterestsAnswer {
         var data: [String: Any] = [:]
         if let set { data["set"] = set }
+        if let exclude { data["exclude"] = NewsTopicFilter.wireExcluded(exclude) }
         return NewsWire.interests(try await call("newsInterests", data))
     }
 

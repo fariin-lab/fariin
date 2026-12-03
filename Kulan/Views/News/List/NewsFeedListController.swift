@@ -619,6 +619,7 @@ enum NewsListRow: Hashable {
         r.switchMode = { [weak self] m, animated in self?.switchMode(m, animated: animated) }
         r.switchSegment = { [weak self] s in self?.switchSegment(s) }
         r.selectTopic = { [weak self] k in self?.selectTopic(k) }
+        r.refilterForYou = { [weak self] in self?.refilterForYou() }
     }
 
     /// Where All's place is kept while a topic chip is shown (the segment swap keeps "forYou").
@@ -660,6 +661,41 @@ enum NewsListRow: Hashable {
             scrollToTopNow()
         }
         if key == nil { savedAnchors[Self.allTopicAnchorKey] = nil }
+        updateFloatingAvatars()
+        updatePill()
+        checkEdgesSoon()
+        reportReadSoon()
+    }
+
+    /// TOPICS TURNED OFF CHANGED (Filter Topics with many, owner 2026-12-03), the server has the new
+    /// list. The same landing as a topic switch (`selectTopic`), then For you starts over under its
+    /// skeleton at the top (`NewsForYouStore.topicsExcludedChanged`), without the topics now off.
+    func refilterForYou() {
+        let store = NewsForYouStore.shared
+        // For you's kept places point at rows that are going.
+        savedAnchors[Self.key(.feed(.forYou))] = nil
+        savedAnchors[Self.allTopicAnchorKey] = nil
+        // Not on For you (Added or a search is up): only the store moves; For you loads when shown.
+        guard isViewLoaded, case .feed(.forYou) = content, shutterTarget == nil else {
+            store.topicsExcludedChanged()
+            return
+        }
+        finishMorph()
+        detachPull(instant: true)
+        holdChanges = false
+        pendingApply = false
+        cancelInsertWait()
+        pullOutcome = nil
+        searchLock = nil
+        endFreshBlock()
+        cascadeAt = nil
+        NewsSwipeController.openController?.close(animated: false)
+        fadingIds.removeAll()
+        returningIds.removeAll()
+        avatarReturnIds.removeAll()
+        store.topicsExcludedChanged()
+        applyRows(animated: false, preserve: false)
+        scrollToTopNow()
         updateFloatingAvatars()
         updatePill()
         checkEdgesSoon()

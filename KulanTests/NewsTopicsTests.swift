@@ -104,4 +104,73 @@ final class NewsTopicsTests: XCTestCase {
         XCTAssertEqual(m.tintOpacity, 0.15)
         XCTAssertEqual(m.rowHeight, 44)
     }
+
+    // MARK: Many at once (owner 2026-12-03: all ticked by default, unticked = left out)
+
+    private let three = [NewsTopic(key: .category(15), title: "AI"), NewsTopic(key: .category(16), title: "Crypto"),
+                         NewsTopic(key: .video, title: "Videos")]
+
+    func testEveryRowIsTickedByDefault() {
+        for row in NewsTopicFilter.rows(three) {
+            XCTAssertTrue(NewsTopicFilter.isTicked(row.key, topics: three, excluded: []), row.title)
+        }
+        // One off: its row and "All topics" lose the tick, the others keep it.
+        let off: [NewsTopicKey] = [.category(16)]
+        XCTAssertFalse(NewsTopicFilter.isTicked(nil, topics: three, excluded: off))
+        XCTAssertFalse(NewsTopicFilter.isTicked(.category(16), topics: three, excluded: off))
+        XCTAssertTrue(NewsTopicFilter.isTicked(.category(15), topics: three, excluded: off))
+        // A key the latest list no longer has does not untick "All topics".
+        XCTAssertTrue(NewsTopicFilter.isTicked(nil, topics: three, excluded: [.category(40)]))
+    }
+
+    func testATapTurnsOneOffOrOnAndAllTurnsThemAllOn() {
+        var x: [NewsTopicKey] = []
+        x = NewsTopicFilter.toggled(.category(16), topics: three, excluded: x) ?? x
+        XCTAssertEqual(x, [.category(16)])
+        x = NewsTopicFilter.toggled(.video, topics: three, excluded: x) ?? x
+        XCTAssertEqual(x, [.category(16), .video])
+        x = NewsTopicFilter.toggled(.category(16), topics: three, excluded: x) ?? x
+        XCTAssertEqual(x, [.video])
+        XCTAssertEqual(NewsTopicFilter.toggled(nil, topics: three, excluded: x), [])
+        // "All topics" while all are on already changes nothing.
+        XCTAssertNil(NewsTopicFilter.toggled(nil, topics: three, excluded: []))
+        // A key not on the sheet cannot be turned off.
+        XCTAssertNil(NewsTopicFilter.toggled(.category(40), topics: three, excluded: []))
+    }
+
+    func testTheLastTopicOnStaysOn() {
+        let x: [NewsTopicKey] = [.category(15), .category(16)]
+        XCTAssertTrue(NewsTopicFilter.isLastOn(.video, topics: three, excluded: x))
+        XCTAssertNil(NewsTopicFilter.toggled(.video, topics: three, excluded: x))
+        XCTAssertFalse(NewsTopicFilter.isLastOn(.category(15), topics: three, excluded: x))
+        XCTAssertFalse(NewsTopicFilter.isLastOn(.video, topics: three, excluded: []))
+        // Turning one of the others back on is always fine.
+        XCTAssertEqual(NewsTopicFilter.toggled(.category(15), topics: three, excluded: x), [.category(16)])
+    }
+
+    func testExcludedOnTheWireBothWays() {
+        let sent = NewsTopicFilter.wireExcluded([.category(15), .video, .category(15)])
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent[0] as? Int, 15)
+        XCTAssertEqual(sent[1] as? String, "video")
+        XCTAssertEqual(NewsTopicFilter.wireExcluded((1...30).map { NewsTopicKey.category($0) }).count, NewsTopicFilter.excludedMax)
+        let raw: [String: Any] = ["v": 2, "list": [Any](), "selected": [Any](), "ready": true,
+                                  "excluded": [15, "video", 15, "Video", 0] as [Any]]
+        XCTAssertEqual(NewsWire.interests(raw).excluded, [.category(15), .video])
+        // A server before the list: nil (= none off).
+        XCTAssertNil(NewsWire.interests(["v": 2, "list": [Any](), "selected": [Any](), "ready": true]).excluded)
+    }
+
+    func testDiskCopyKeepsTheTopicsOffAndOldCopiesRead() throws {
+        let a = NewsInterestsAnswer(v: 2, list: [], selected: [], ready: true,
+                                    topics: [NewsTopic(key: .video, title: "Videos")], excluded: [.video, .category(3)])
+        let data = try JSONEncoder().encode(NewsInterestsSnapshot(answer: a, excludedDirty: true))
+        let back = try JSONDecoder().decode(NewsInterestsSnapshot.self, from: data)
+        XCTAssertEqual(back.answer.excluded, [.video, .category(3)])
+        XCTAssertEqual(back.excludedDirty, true)
+        let old = #"{"v":1,"answer":{"v":2,"list":[],"selected":[],"ready":true,"topics":[{"key":15,"title":"AI"}]}}"#
+        let oldBack = try JSONDecoder().decode(NewsInterestsSnapshot.self, from: old.data(using: .utf8)!)
+        XCTAssertNil(oldBack.answer.excluded)
+        XCTAssertNil(oldBack.excludedDirty)
+    }
 }

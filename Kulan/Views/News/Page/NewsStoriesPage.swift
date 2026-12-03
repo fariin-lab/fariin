@@ -78,19 +78,18 @@ struct NewsStoriesPage: View {
         .navigationDestination(for: NewsRoute.self) { route in destination(route) }
         // Stage 3: Hidden Channels (News menu) and the channel directory (caught up's "Find channels").
         .navigationDestination(for: NewsPageRoute.self) { route in pageDestination(route) }
-        // "Filter Topics" (News menu, owner 2026-12-03): the topic sheet. A pick closes it and goes
-        // through the list's own topic switch (the same path the chip row used).
+        // "Filter Topics" (News menu, owner 2026-12-03): the topic sheet, a tick on every topic shown
+        // (many at once). The ticks are kept as they are tapped; when the sheet goes (X or swipe down)
+        // the list goes to the server, and once it has it For you starts over without those topics.
         .sheet(isPresented: Binding(get: { model.showsTopicSheet },
-                                    set: { model.showsTopicSheet = $0 })) {
-            NewsTopicSheet(selected: NewsForYouStore.shared.topic,
-                           topics: NewsInterestsStore.shared.topics,
-                           onClose: { model.showsTopicSheet = false },
-                           onPick: { key in
-                               model.showsTopicSheet = false
-                               // The rollout may have closed while the sheet was up: All only then.
-                               guard key == nil || NewsTopicFilter.available else { return }
-                               model.router.selectTopic(key)
-                           })
+                                    set: { model.showsTopicSheet = $0 }),
+               onDismiss: {
+                   Task { @MainActor in
+                       guard await NewsInterestsStore.shared.saveExcluded() else { return }
+                       model.router.refilterForYou()
+                   }
+               }) {
+            NewsTopicSheet(onClose: { model.showsTopicSheet = false })
         }
         // appear() restores the disk copy once, then revalidates; it is also what sets the store's uid
         // (account switch) and its `visible` flag. A bare revalidate() here did nothing at all.
