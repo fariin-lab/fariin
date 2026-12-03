@@ -366,6 +366,11 @@ final class ArticleCoverFocusController: UIViewController {
         let nav = UINavigationController(rootViewController: self)
         nav.modalPresentationStyle = .pageSheet
         nav.navigationBar.tintColor = .fariinAction
+        // ⛔ A DOWNWARD DRAG MOVES THE PHOTO, IT NEVER CLOSES THE SHEET (owner 2026-12-03). The
+        // stage's pan and the sheet's own swipe-to-close both want a drag down; without this the
+        // sheet won and closed mid-drag. Cancel and Done are the only ways out.
+        nav.isModalInPresentation = true
+        isModalInPresentation = true
         return nav
     }
 
