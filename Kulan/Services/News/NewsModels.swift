@@ -58,7 +58,10 @@ enum NewsCard: Codable, Hashable {
     case poll(question: String)
     case file(name: String, size: Int64?)
     case voice(durationSec: Int)
-    case article(title: String, coverRef: String?)
+    /// `mins`: the reading time when the row knows it (Added: the message's `article.mins`; For you:
+    /// the wire's `mins`, which the server does not send yet). nil = unknown, the card says "Article".
+    /// Optional with a default, so older disk copies and the two-value calls still work.
+    case article(title: String, coverRef: String?, mins: Int? = nil)
 }
 
 struct NewsChannelRef: Codable, Hashable {

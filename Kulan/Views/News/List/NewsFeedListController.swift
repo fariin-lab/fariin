@@ -1415,7 +1415,8 @@ enum NewsListRow: Hashable {
         let shape = NewsExpandedMetrics.layout(width: width, forwarded: !(p.forwardedFrom ?? "").isEmpty,
                                                textLines: lines, summary: summary, expanded: open, pitch: pitch,
                                                media: Array(media), hasCard: p.card != nil,
-                                               reply: reply?.size.height ?? 0, quote: quote?.size.height ?? 0)
+                                               reply: reply?.size.height ?? 0, quote: quote?.size.height ?? 0,
+                                               card: p.card.map { NewsExpandedMetrics.cardBoxHeight($0, width: col) })
         return ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text,
                                quote: quote, reply: reply)
     }

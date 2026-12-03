@@ -164,7 +164,8 @@ enum NewsPostBuilder {
             let hasCover = article["cv"] is [String: Any]   // ArticleCard(map:): a cover is a `cv` map
             let cover = hasCover ? nonEmpty(d["imageUrl"]) : nil
             type = .article
-            card = .article(title: title.isEmpty ? "New article" : title, coverRef: cover)
+            card = .article(title: title.isEmpty ? "New article" : title, coverRef: cover,
+                            mins: ArticleCoding.int(article["mins"], in: 1...250))
             summary = "Article: " + (title.isEmpty ? "New article" : title)
             // The card's old-app fallback words are not the post's text.
             text = ""

@@ -34,6 +34,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private let gallery = UIScrollView()
     private var items: [NewsGalleryItemView] = []
     private let card = NewsCardView()
+    /// An article post's card (owner's design 5, 2026-12-03): the cover with the title on it.
+    private let articleCard = NewsArticleCardView()
     private let separator = UIView()
     /// The quoted post's card under the text and the reply box above it (2026-12-03).
     private let quoteCard = NewsQuoteCardView()
@@ -161,6 +163,9 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
         card.onTap = { [weak self] in self?.onCard?() }
         root.addSubview(card)
+        articleCard.onTap = { [weak self] in self?.onCard?() }
+        articleCard.isHidden = true
+        root.addSubview(articleCard)
 
         separator.backgroundColor = .separator
         separator.isUserInteractionEnabled = false
@@ -299,11 +304,18 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             replySpoken = ""
         }
 
-        if let c = post.card, shape.card != nil {
+        if case .article(let t, let cover, let mins)? = post.card, let box = shape.card {
+            articleCard.configure(title: t, coverRef: cover, mins: mins, channel: post.channel,
+                                  cid: post.channel.cid, mid: post.pos.mid, size: box.size)
+            articleCard.isHidden = false
+            card.isHidden = true
+        } else if let c = post.card, shape.card != nil {
             card.configure(c, cid: post.channel.cid, mid: post.pos.mid)
             card.isHidden = false
+            articleCard.isHidden = true
         } else {
             card.isHidden = true
+            articleCard.isHidden = true
         }
 
         updateAccessibility()
@@ -603,7 +615,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         if let g = shape.gallery {
             gallery.frame = CGRect(x: 0, y: g.minY, width: w, height: g.height)
         }
-        if let c = shape.card { card.frame = c }
+        if let c = shape.card {
+            card.frame = c
+            articleCard.frame = c
+        }
         if let r = shape.reply { replyStrip.frame = r }
         if let q = shape.quote { quoteCard.frame = q }
 

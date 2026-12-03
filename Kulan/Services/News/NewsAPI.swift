@@ -246,7 +246,7 @@ enum NewsWire {
                          verified: NewsPostFilter.flag(q["v"]))
     }
 
-    /// `card`: `{k: "poll", q}` | `{k: "file", name, size?}` | `{k: "voice", d}` | `{k: "article", title, cover?}`
+    /// `card`: `{k: "poll", q}` | `{k: "file", name, size?}` | `{k: "voice", d}` | `{k: "article", title, cover?, mins?}`
     /// (the long names `kind` / `question` / `durationSec` / `coverRef` are read too).
     static func card(_ v: Any?) -> NewsCard? {
         guard let c = v as? [String: Any] else { return nil }
@@ -258,8 +258,9 @@ enum NewsWire {
         case "voice":
             return .voice(durationSec: max(0, int(c["d"]) ?? int(c["durationSec"]) ?? 0))
         case "article":
+            let mins = (int(c["mins"]) ?? int(c["mn"])).flatMap { (1...250).contains($0) ? $0 : nil }
             return .article(title: string(c["title"]) ?? "New article",
-                            coverRef: string(c["cover"]) ?? string(c["coverRef"]))
+                            coverRef: string(c["cover"]) ?? string(c["coverRef"]), mins: mins)
         default:
             return nil
         }

@@ -289,6 +289,10 @@ final class NewsForYouTests: XCTestCase {
         XCTAssertEqual(NewsWire.card(["k": "file", "name": "a.pdf", "size": 10] as [String: Any]), .file(name: "a.pdf", size: 10))
         XCTAssertEqual(NewsWire.card(["kind": "voice", "durationSec": 9] as [String: Any]), .voice(durationSec: 9))
         XCTAssertEqual(NewsWire.card(["k": "article", "title": "T", "cover": "r2:x"]), .article(title: "T", coverRef: "r2:x"))
+        XCTAssertEqual(NewsWire.card(["k": "article", "title": "T", "mins": 4] as [String: Any]),
+                       .article(title: "T", coverRef: nil, mins: 4))
+        XCTAssertEqual(NewsWire.card(["k": "article", "title": "T", "mins": 0] as [String: Any]),
+                       .article(title: "T", coverRef: nil, mins: nil))
         XCTAssertNil(NewsWire.card(["k": "nope"]))
         XCTAssertNil(NewsWire.card(nil))
     }

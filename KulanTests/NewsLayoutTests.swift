@@ -623,6 +623,43 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(empty.height, 70)
     }
 
+    /// The article card (owner's design 5, 2026-12-03): 180 with a cover; else its words + 24, at
+    /// least 88; poll / file / voice keep 56.
+    func testExpandedArticleCardHeights() {
+        let m = NewsExpandedMetrics.self
+        let tf = UIFont.systemFont(ofSize: 30, weight: .semibold)
+        let lf = UIFont.systemFont(ofSize: 20, weight: .regular)
+        let withCover = NewsCard.article(title: "Text: Articles", coverRef: "r2:x", mins: 4)
+        XCTAssertEqual(m.cardBoxHeight(withCover, width: 309, titleFont: tf, labelFont: lf), 180)
+        XCTAssertEqual(m.cardBoxHeight(.poll(question: "Yes?"), width: 309), 56)
+        let short = NewsCard.article(title: "Hi", coverRef: nil)
+        XCTAssertEqual(m.cardBoxHeight(short, width: 309, titleFont: .systemFont(ofSize: 19, weight: .semibold),
+                                       labelFont: .systemFont(ofSize: 13)), 88)
+        // A long title stops at two lines; at a big text size the card grows past 88.
+        let long = NewsCard.article(title: String(repeating: "A long article title ", count: 12), coverRef: nil)
+        let two = ceil(lf.lineHeight) + 2 * ceil(tf.lineHeight) + 24
+        XCTAssertGreaterThan(two, 88)
+        XCTAssertEqual(m.cardBoxHeight(long, width: 309, titleFont: tf, labelFont: lf), two)
+        // An empty cover ref is no cover.
+        XCTAssertEqual(m.cardBoxHeight(.article(title: "Hi", coverRef: "", mins: nil), width: 309,
+                                       titleFont: tf, labelFont: lf), 88)
+
+        let row = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                             expanded: false, pitch: 22, media: [], hasCard: true, card: 180)
+        XCTAssertEqual(row.card, CGRect(x: 68, y: 25, width: 309, height: 180))
+        XCTAssertEqual(row.height, 223)
+        let withText = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
+                                                  expanded: false, pitch: 22, media: [], hasCard: true, card: 88)
+        XCTAssertEqual(withText.card, CGRect(x: 68, y: 53, width: 309, height: 88))
+        XCTAssertEqual(withText.height, 159)
+    }
+
+    func testArticleCardLabel() {
+        XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: 4), "Article \u{00B7} 4 min read")
+        XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: nil), "Article")
+        XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: 0), "Article")
+    }
+
     func testExpandedGalleryRows() {
         let photo = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                                expanded: false, pitch: 22, media: [CGSize(width: 800, height: 600)],
