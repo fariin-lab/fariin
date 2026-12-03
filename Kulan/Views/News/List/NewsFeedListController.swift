@@ -78,6 +78,9 @@ enum NewsListRow: Hashable {
     /// True from `viewWillDisappear` to `viewDidAppear`: a pushed screen covers the list (a timed open
     /// ends when it is back, `NewsTimedOpen`).
     private var coveredByPush = false
+    /// The chat's body size the rows were last measured at. Expanded text and the quote parts use
+    /// the chat's fonts, which a chat screen also sets; back on the list a changed size re-measures.
+    private var chatFontSize: CGFloat = 0
     /// The last visible item and row count the thumbnails ahead were warmed for (`prefetchAhead`).
     private var prefetchedItem = -1
     private var prefetchedCount = -1
@@ -324,6 +327,9 @@ enum NewsListRow: Hashable {
             return self.cell(for: row, at: ip, in: cv)
         }
         layout.heightForItem = { [weak self] ip in self?.itemHeight(at: ip) ?? 0 }
+        // The chat's fonts follow the phone's text size; until a chat opened they sat at the default.
+        BubbleMetrics.contentSizeCategory = UIApplication.shared.preferredContentSizeCategory
+        chatFontSize = BubbleMetrics.bodyFont.pointSize
 
         if case .feed(.added) = content {
             lastGeneration = NewsAddedStore.shared.windowGeneration
@@ -339,6 +345,8 @@ enum NewsListRow: Hashable {
     }
 
     @objc private func contentSizeChanged() {
+        BubbleMetrics.contentSizeCategory = UIApplication.shared.preferredContentSizeCategory
+        chatFontSize = BubbleMetrics.bodyFont.pointSize
         guard let ds = dataSource else { return }
         var snap = ds.snapshot()
         guard !snap.itemIdentifiers.isEmpty else { return }
@@ -361,6 +369,8 @@ enum NewsListRow: Hashable {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if collectionView.window == nil { registerAsContentScrollView() }
+        // A chat opened from here may have moved the chat's fonts: the heights must match the cells.
+        if BubbleMetrics.bodyFont.pointSize != chatFontSize { contentSizeChanged() }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
