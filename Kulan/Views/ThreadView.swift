@@ -2278,7 +2278,7 @@ struct ThreadView: View {
         }
         .sheet(item: $stickerSheet) { item in
             StickerInfoSheet(sticker: item.sticker, message: item.message, cid: cid, onSend: { picked in
-                StickerSend.send(picked, cid: cid, replyTo: nil)
+                _ = StickerSend.send(picked, cid: cid, replyTo: nil)
             }, startOnPack: item.packOnly, onViewPack: {
                 // This sheet slides away first, then the pack rises as a sheet of its own.
                 stickerSheet = nil
@@ -11156,7 +11156,12 @@ struct ThreadView: View {
                 sendError = "This sticker is no longer on this phone."
                 return
             }
-            StickerSend.send(s, cid: cid, replyTo: m.replyTo?.id, retryOf: clientId)
+            // A gate (blocked, muted in a group) or a file that went missing: nothing went out, so
+            // the failed bubble comes back rather than vanishing with the alert.
+            if !StickerSend.send(s, cid: cid, replyTo: m.replyTo?.id, retryOf: clientId) {
+                repo.addPending(m)
+                repo.markFailed(clientId: clientId)
+            }
             return
         }
 

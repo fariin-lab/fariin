@@ -67,10 +67,13 @@ enum StickerSend {
 
     /// `retryOf`: the failed bubble's clientId when this is its Resend (ThreadView.resend), so the
     /// new send takes its place under the same id, as every other media retry does.
-    @MainActor static func send(_ sticker: Sticker, cid: String, replyTo: String?, retryOf: String? = nil) {
-        if DemoMode.isDemoConversation(cid) { return }
+    /// Returns false when nothing was sent (a gate or a missing file): a Resend then puts its failed
+    /// bubble back instead of losing it.
+    @discardableResult
+    @MainActor static func send(_ sticker: Sticker, cid: String, replyTo: String?, retryOf: String? = nil) -> Bool {
+        if DemoMode.isDemoConversation(cid) { return false }
         let me = ChatService.uid
-        guard !me.isEmpty else { return }
+        guard !me.isEmpty else { return false }
 
         // THE SAME GATES THE COMPOSER HONOURS, asked again here because the keyboard can be open
         // when a restriction lands. The rules refuse each of these anyway; this is the honest message.
@@ -79,15 +82,15 @@ enum StickerSend {
         if cid.contains("_") {
             let other = cid.split(separator: "_").map(String.init).first { $0 != me } ?? ""
             if BlockList.snapshot.contains(other) {
-                alert("You blocked this person. Unblock them to send stickers."); return
+                alert("You blocked this person. Unblock them to send stickers."); return false
             }
         }
         if let conv {
             if !conv.canSend(me, now: now) {
-                alert("You can't send messages in this group right now."); return
+                alert("You can't send messages in this group right now."); return false
             }
             if conv.isRestricted(me, .sendStickers, now: now) {
-                alert("An admin has turned off stickers for you in this group."); return
+                alert("An admin has turned off stickers for you in this group."); return false
             }
         }
 
@@ -97,19 +100,19 @@ enum StickerSend {
         var videoBytes: Data?
         if sticker.source == .mine {
             guard let u = StickerStore.shared.fileURL(for: sticker), let d = try? Data(contentsOf: u) else {
-                alert("This sticker is no longer on this phone."); return
+                alert("This sticker is no longer on this phone."); return false
             }
             mineBytes = d
             if sticker.isVideo {
                 guard let v = StickerStore.shared.videoFileURL(for: sticker), let vd = try? Data(contentsOf: v) else {
-                    alert("This sticker is no longer on this phone."); return
+                    alert("This sticker is no longer on this phone."); return false
                 }
                 videoBytes = vd
             }
         }
         // A public sticker needs the sticker host to be named (it always is once Popular is on).
         if sticker.isPublic, StickerURLs.publicPoster(sha: sticker.stickerId, kind: sticker.isVideo ? .video : .image) == nil {
-            alert(StickerService.words(for: "unavailable")); return
+            alert(StickerService.words(for: "unavailable")); return false
         }
         let png = mineBytes   // a constant: the send Task below may not capture a var
         let video = videoBytes
@@ -159,6 +162,7 @@ enum StickerSend {
                 DiagLog.add("STICKER# done kind=\(kind) \(trace.line) ok=0 err=\((error as NSError).domain)/\((error as NSError).code)")
             }
         }
+        return true
     }
 
     /// Timestamps for the STICKER# line. Times only.
