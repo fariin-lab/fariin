@@ -3219,7 +3219,7 @@ enum NewsListRow: Hashable {
     /// offset, and the finger no longer maps to the offset, so nothing moves this frame: UIKit's own
     /// bounce then carries the list from where the finger left it to the held top (pulled further
     /// than 60 pt) or the list simply stays where it is (less than 60 pt, inside the held zone).
-    private func applyHoldAtLift(target: UnsafeMutablePointer<CGPoint>) {
+    private func applyHoldAtLift(target: UnsafeMutablePointer<CGPoint>? = nil) {
         guard isViewLoaded, pullPhase == .loading, hold == 0 else { return }
         let cv = collectionView
         let base = cv.adjustedContentInset.top
@@ -3229,7 +3229,7 @@ enum NewsListRow: Hashable {
         // UIKit worked out where the list ends before this call, against the old top: its own edge
         // when the list is pulled down. That edge is now the held top (pulled 60 pt or more) or the
         // place the finger left (less): the list settles there, never jumps past it.
-        if target.pointee.y < -base + 1 {
+        if let target, target.pointee.y < -base + 1 {
             target.pointee.y = -(base + min(g, NewsPullMath.hold))
         }
     }
