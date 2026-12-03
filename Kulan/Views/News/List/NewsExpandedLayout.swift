@@ -137,7 +137,8 @@ enum NewsExpandedMetrics {
     /// Right side of the channel line: 6 pt between views, time and the chevron.
     static let metaGap: CGFloat = 6
 
-    static let nameFont = UIFont.systemFont(ofSize: 14, weight: .semibold)
+    /// Owner 2026-12-03: bigger and bold, one colour (label), like the reference feed's names.
+    static let nameFont = UIFont.systemFont(ofSize: 16, weight: .bold)
     static let metaFont = UIFont.systemFont(ofSize: 11, weight: .medium)
     static let forwardFont = UIFont.systemFont(ofSize: 13, weight: .regular)
     static let summaryFont = UIFont.systemFont(ofSize: 15, weight: .regular)

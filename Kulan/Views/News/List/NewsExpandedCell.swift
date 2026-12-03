@@ -241,7 +241,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         shield.set(protected, root: root, host: contentView)
 
         nameLabel.text = post.channel.title
-        nameLabel.textColor = NewsChannelColor.color(cid: post.channel.cid, colorIndex: post.channel.colorIndex)
+        nameLabel.textColor = .label   // owner 2026-12-03: one colour, white in dark, black in light
         viewsLabel.text = NewsCount.short(post.views)
         timeLabel.text = NewsExpandedTime.string(postMs: post.pos.ms, nowMs: nowMs)
         ageText = NewsAge.string(postMs: post.pos.ms, nowMs: nowMs)
@@ -498,7 +498,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         let tw = ceil(timeLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
         let room = max(0, eyeView.frame.minX - m.metaGap - m.column - m.metaGap - tw)
         let nw = min(room, ceil(nameLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width))
-        nameLabel.frame = CGRect(x: m.column, y: line.minY, width: nw, height: line.height)
+        // The 16 pt name is a little taller than the 18 pt line: centre it in a slightly taller frame.
+        nameLabel.frame = CGRect(x: m.column, y: line.minY - 2, width: nw, height: line.height + 4)
         timeLabel.frame = CGRect(x: nameLabel.frame.maxX + m.metaGap, y: line.minY, width: tw, height: line.height)
 
         if let f = shape.forward { forwardLabel.frame = f }
