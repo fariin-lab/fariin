@@ -2,9 +2,9 @@ import XCTest
 import UIKit
 @testable import Kulan
 
-// For you topic chips (owner 2026-12-03): the wire (`newsForYou.topic`, `newsInterests.topics` /
-// `topicsOn`), the disk copy of the interests answer, the empty-topic status row and the chip row's
-// geometry. Pure logic only.
+// For you topics (owner 2026-12-03): the wire (`newsForYou.topic`, `newsInterests.topics` /
+// `topicsOn`), the disk copy of the interests answer, the empty-topic status row, the filter sheet's
+// rows and the topic pill. Pure logic only.
 final class NewsTopicsTests: XCTestCase {
 
     // MARK: Wire
@@ -75,23 +75,33 @@ final class NewsTopicsTests: XCTestCase {
                        32 + NewsStatusMetrics.textHeight("No posts on this topic yet", width: w) + 12 + 22 + 32)
     }
 
-    // MARK: Chip row geometry
+    // MARK: Filter sheet and pill
 
-    func testChipWidthIsTheTextPlusItsInsets() {
-        let text = ceil(("Crypto" as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .medium)]).width)
-        XCTAssertEqual(NewsTopicChipMetrics.width("Crypto"), text + 28)
-        XCTAssertGreaterThan(NewsTopicChipMetrics.width("Entertainment"), NewsTopicChipMetrics.width("AI"))
-        XCTAssertEqual(NewsTopicChipMetrics.height, 32)
-        XCTAssertEqual(NewsTopicChipMetrics.rowHeight, 44)
+    func testSheetRowsStartWithAllThenTheServersOrder() {
+        let topics = [NewsTopic(key: .category(15), title: "AI"), NewsTopic(key: .video, title: "Videos")]
+        let rows = NewsTopicFilter.rows(topics)
+        XCTAssertEqual(rows.map(\.title), ["All topics", "AI", "Videos"])
+        XCTAssertEqual(rows.map(\.key), [nil, .category(15), .video])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 3)
+        XCTAssertEqual(NewsTopicFilter.rows([]).map(\.title), ["All topics"])
     }
 
-    func testContentWidthCountsAllFirstSidesAndGaps() {
-        let m = NewsTopicChipMetrics.self
-        XCTAssertEqual(m.contentWidth([]), 2 * 16 + m.width("All"))
-        XCTAssertEqual(m.contentWidth(["AI", "Videos"]), 2 * 16 + m.width("All") + m.width("AI") + m.width("Videos") + 2 * 8)
-        // The owner's 13 chips never fit a phone's width: the row scrolls.
-        let titles = ["AI", "Crypto", "Science & Tech", "Biotech", "Business", "Politics", "Sports", "Gaming",
-                      "Health", "Psychology", "Entertainment", "Inspiration", "Videos"]
-        XCTAssertGreaterThan(m.contentWidth(titles), 430)
+    func testPillShowsOnlyForATopic() {
+        let topics = [NewsTopic(key: .category(2), title: "Crypto"), NewsTopic(key: .video, title: "Videos")]
+        XCTAssertNil(NewsTopicFilter.pillTitle(selected: nil, topics: topics))
+        XCTAssertEqual(NewsTopicFilter.pillTitle(selected: .category(2), topics: topics), "Crypto")
+        XCTAssertEqual(NewsTopicFilter.pillTitle(selected: .video, topics: topics), "Videos")
+        // A topic the latest list dropped still gets a pill, so it can be cleared.
+        XCTAssertEqual(NewsTopicFilter.pillTitle(selected: .category(9), topics: topics), "Topic")
+    }
+
+    func testPillMatchesTheApprovedMockup() {
+        let m = NewsTopicPillMetrics.self
+        XCTAssertEqual(m.height, 32)
+        XCTAssertEqual(m.corner, 16)
+        XCTAssertEqual(m.side, 16)
+        XCTAssertEqual(m.fontSize, 15)
+        XCTAssertEqual(m.tintOpacity, 0.15)
+        XCTAssertEqual(m.rowHeight, 44)
     }
 }

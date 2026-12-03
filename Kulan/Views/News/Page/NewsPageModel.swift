@@ -25,6 +25,9 @@ import Observation
     /// The page's own pushes, filled by the page (its navigation path): the Hidden Channels page.
     @ObservationIgnored var openHiddenChannels: () -> Void = {}
 
+    /// The "Filter Topics" sheet is up (News menu, owner 2026-12-03). Presented by `NewsStoriesPage`.
+    var showsTopicSheet = false
+
     /// The stored mode ("news.displayMode.v1", Compact by default). Only changed through `setMode`
     /// or `listChangedMode`, so the disk copy and the list never disagree.
     private(set) var mode: NewsDisplayMode
@@ -122,6 +125,10 @@ import Observation
             NewsAddedStore.shared.markAllRead()
         case .hiddenChannels:
             openHiddenChannels()
+        case .filterTopics:
+            // Only where the menu offers it: For you, with the filter available.
+            guard segment == .forYou, NewsTopicFilter.available else { return }
+            showsTopicSheet = true
         case .mode(let m):
             setMode(m, animated: NewsPageRules.menuModeAnimates(searchActive: searchActive,
                                                                 transitioning: router.isTransitioning))
@@ -130,8 +137,8 @@ import Observation
 }
 
 /// THE NEWS MENU'S ENTRIES (SPEC 8.6), shared by the mode button's long press and the ••• menu:
-/// "Reload Feed", "Mark All as Read" (Added only), "Hidden Channels" (For you only), a divider,
-/// "Compact", "Expanded" (check on the current one).
+/// "Reload Feed", "Mark All as Read" (Added only), "Hidden Channels" (For you only), "Filter Topics"
+/// (For you, topics on), a divider, "Compact", "Expanded" (check on the current one).
 struct NewsMenuItems: View {
     let model: NewsPageModel
     /// Read when the chosen action runs (0.25 s after the menu closes), not when the menu was drawn.
@@ -143,7 +150,8 @@ struct NewsMenuItems: View {
     }
 
     var body: some View {
-        let actions = NewsPageRules.menuActions(segment: model.segment)
+        let actions = NewsPageRules.menuActions(segment: model.segment,
+                                                topicsAvailable: NewsTopicFilter.available)
         ForEach(actions.filter { !Self.isMode($0) }, id: \.self) { action in
             item(action)
         }
@@ -174,6 +182,11 @@ struct NewsMenuItems: View {
                 Label("Mark All as Read", systemImage: "checkmark.circle")
             case .hiddenChannels:
                 Label("Hidden Channels", systemImage: "eye.slash")
+            case .filterTopics:
+                // Our own three narrowing lines. The panel's "New" (`news.topics`) rides as the row's
+                // second line: a system menu row draws no custom pill.
+                Label { Text("Filter Topics") } icon: { MenuIcon("ic_filter_lines") }
+                if Self.topicsBadgeOn { Text("New") }
             case .mode(let m):
                 Text(Self.title(m))   // not reached: the modes are drawn by the picker
             }
@@ -187,6 +200,12 @@ struct NewsMenuItems: View {
     }
 
     static func title(_ m: NewsDisplayMode) -> String { m == .compact ? "Compact" : "Expanded" }
+
+    /// The panel has its "New" on the `news.topics` spot and the end time has not passed.
+    @MainActor private static var topicsBadgeOn: Bool {
+        guard let end = NewBadges.until("news.topics") else { return false }
+        return Date().timeIntervalSince1970 * 1000 < end
+    }
 }
 
 /// THE MODE BUTTON (SPEC 8.1, ANIMATIONS 2.1-2.4): the two-arrows symbol in the bar's trailing slot.
@@ -232,6 +251,10 @@ struct NewsModeButton: View {
         // The News menu's third choice, for VoiceOver too (review fix).
         .accessibilityAction(named: "Hidden Channels") {
             MainActor.assumeIsolated { model.run(.hiddenChannels, searchActive: searching) }
+        }
+        // "Filter Topics": `run` itself does nothing where the menu would not offer it.
+        .accessibilityAction(named: "Filter Topics") {
+            MainActor.assumeIsolated { model.run(.filterTopics, searchActive: searching) }
         }
     }
 }

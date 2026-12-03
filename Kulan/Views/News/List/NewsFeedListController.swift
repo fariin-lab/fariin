@@ -1576,7 +1576,7 @@ enum NewsListRow: Hashable {
             // "Open Added": the page's segment follows (SPEC 6.4 [M13]).
             selectSegment(.added)
         case (.feed(.forYou), .emptyTopic):
-            // "Show All": the chip row follows the store.
+            // "Show All": the topic pill follows the store.
             selectTopic(nil)
         default:
             break
