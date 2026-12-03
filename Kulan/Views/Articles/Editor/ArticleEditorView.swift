@@ -204,6 +204,8 @@ final class ArticlePreviewController: UIViewController {
     private let textView = UITextView(frame: .zero, textContainer: nil)
     private let layoutDelegate: ArticleTextLayoutDelegate
     private var images: [String: UIImage] = [:]
+    /// The small "Preview" title has no glass behind it: it fades out as the text scrolls under it.
+    private let caption = UILabel()
 
     init(doc: ArticleDoc, theme: ArticleTheme, loader: @escaping (String, Int) async -> UIImage?) {
         self.doc = doc
@@ -223,6 +225,7 @@ final class ArticlePreviewController: UIViewController {
         textView.backgroundColor = .clear
         textView.textLayoutManager?.delegate = layoutDelegate
         textView.textContainer.lineFragmentPadding = 0
+        textView.delegate = self
         textView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(textView)
 
@@ -234,7 +237,6 @@ final class ArticlePreviewController: UIViewController {
         back.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .primaryActionTriggered)
         back.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(back)
-        let caption = UILabel()
         caption.text = "Preview"
         caption.font = .systemFont(ofSize: 15, weight: .semibold)
         caption.textColor = .secondaryLabel
@@ -312,6 +314,13 @@ final class ArticlePreviewController: UIViewController {
         }
         flush()
         textView.attributedText = out
+    }
+}
+
+extension ArticlePreviewController: UITextViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        caption.alpha = max(0, min(1, 1 - y / 24))
     }
 }
 
