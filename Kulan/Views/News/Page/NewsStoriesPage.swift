@@ -83,12 +83,7 @@ struct NewsStoriesPage: View {
         // the list goes to the server, and once it has it For you starts over without those topics.
         .sheet(isPresented: Binding(get: { model.showsTopicSheet },
                                     set: { model.showsTopicSheet = $0 }),
-               onDismiss: {
-                   Task { @MainActor in
-                       guard await NewsInterestsStore.shared.saveExcluded() else { return }
-                       model.router.refilterForYou()
-                   }
-               }) {
+               onDismiss: { sendTopics(sayIfFailed: true) }) {
             NewsTopicSheet(onClose: { model.showsTopicSheet = false })
         }
         // appear() restores the disk copy once, then revalidates; it is also what sets the store's uid
@@ -117,6 +112,12 @@ struct NewsStoriesPage: View {
                 }
             }
             if model.segment == .forYou, model.hasStoredSegment { NewsForYouStore.shared.appear() }
+            NewsUndoToast.setHeld(searchCovers)
+            sendTopics(sayIfFailed: false)
+        }
+        // Back from the background: a Filter Topics change the server never got goes again.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            sendTopics(sayIfFailed: false)
         }
         // A push, a tab switch or the page going away (flag off) all land here: the store stops its
         // foreground revalidation until the page is back. SPEC 6.2 [M20]'s foreground revalidate is
@@ -127,11 +128,17 @@ struct NewsStoriesPage: View {
             NewsForYouStore.shared.disappear()
             NewsReadMetrics.shared.stop()
             NewsEvents.shared.flushNow()
+            NewsUndoToast.setHeld(false)
         }
         // The ••• menu lives above the `.searchable` and cannot read `isSearching`; it reads this copy
         // when a choice runs, so a focused EMPTY field blocks its morph too (ANIMATIONS 2.3).
         .onChange(of: searchActive, initial: true) { _, now in
             model.searchActive = now
+        }
+        // The search cover hides the list's toast ("X hidden" + Undo): its clock waits until the
+        // cover goes, so Undo is never lost behind it.
+        .onChange(of: searchCovers, initial: true) { _, covers in
+            NewsUndoToast.setHeld(covers)
         }
         // Search in news mode (SPEC 8.10): the query goes to the post search (0.6 s debounce in the
         // store); an empty field ends it (reads stop, results go) and the feed comes back where it was.
@@ -174,6 +181,22 @@ struct NewsStoriesPage: View {
                     Color(uiColor: .systemBackground).ignoresSafeArea()
                 }
             }
+    }
+
+    /// Sends the Filter Topics change the server does not have yet (closing the sheet, the page back,
+    /// the app back); once it is taken For you starts over without those topics. A send that fails
+    /// on close says so; the change stays marked and goes again at the next appear or foreground.
+    private func sendTopics(sayIfFailed: Bool) {
+        let store = NewsInterestsStore.shared
+        guard store.excludedDirty || sayIfFailed else { return }
+        let router = model.router
+        Task { @MainActor in
+            if await store.saveExcluded() {
+                router.refilterForYou()
+            } else if sayIfFailed, store.excludedDirty {
+                router.showToast("Couldn't save, will retry")
+            }
+        }
     }
 
     /// The field is up with nothing typed: the feed is covered (see `feed`).

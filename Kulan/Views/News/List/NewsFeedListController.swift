@@ -629,6 +629,10 @@ enum NewsListRow: Hashable {
         r.switchSegment = { [weak self] s in self?.switchSegment(s) }
         r.selectTopic = { [weak self] k in self?.selectTopic(k) }
         r.refilterForYou = { [weak self] in self?.refilterForYou() }
+        r.showToast = { [weak self] text in
+            guard let self, self.isViewLoaded, self.view.window != nil else { return }
+            NewsUndoToast.show(in: self.view, text: text)
+        }
     }
 
     /// Where All's place is kept while a topic chip is shown (the segment swap keeps "forYou").
