@@ -4,9 +4,16 @@ import UIKit
 /// THE FOR YOU TOPIC FILTER (owner 2026-12-03, replacing the chip row the same day: "go build that").
 /// The News menu carries "Filter Topics" right after Hidden Channels (For you only); it opens
 /// `NewsTopicSheet`, a plain list of "All topics" then the server's topics in its order
-/// (config/newsCategories.topics). A pick shows that topic's posts, ranked as For you ranks (the
-/// server filters). While a topic is on, `NewsTopicPill` sits under the search field to clear it.
-/// Not saved: a launch starts on All. The panel's "New" is the `news.topics` spot, on the menu entry.
+/// (config/newsCategories.topics). The panel's "New" is the `news.topics` spot, on the menu entry.
+///
+/// MANY AT ONCE (owner 2026-12-03, later: "i want user to choose many things to see ... by default all
+/// selected; if user unselects one that means don't show me that"). Every topic row has its own tick,
+/// all ticked by default; a tap turns one off or on, "All topics" turns them all on again, and the
+/// last topic on stays on. The topics turned off are the account's (`NewsInterestsStore.excluded`,
+/// saved on the server through `newsInterests.exclude` when the sheet closes); the server leaves
+/// their posts out of For you and still fills each page. Posts of no topic always show.
+/// The one-topic view (`NewsForYouStore.topic`, `NewsTopicPill`) was reached only from this sheet;
+/// the sheet no longer opens it, so the pill shows only on a feed that was already on one topic.
 enum NewsTopicFilter {
     /// The filter may be offered to this account: the panel's rollout (`newsTopics`), the server not
     /// having refused this session, and topics from the server. The segment and search are the caller's.
@@ -36,6 +43,41 @@ enum NewsTopicFilter {
     static func pillTitle(selected: NewsTopicKey?, topics: [NewsTopic]) -> String? {
         guard let selected else { return nil }
         return topics.first(where: { $0.key == selected })?.title ?? "Topic"
+    }
+
+    /// The server's XT_MAX (functions-groups lib/news/state.js): the most topics a list may turn off.
+    static let excludedMax = 24
+
+    /// A row's tick: "All topics" while no topic of the list is off, a topic while it is not off.
+    static func isTicked(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) -> Bool {
+        guard let key else { return topics.allSatisfy { !excluded.contains($0.key) } }
+        return !excluded.contains(key)
+    }
+
+    /// The list after a tap on `key`'s row (nil = "All topics": every topic on again), or nil when the
+    /// tap changes nothing: All while all are on already, or the last topic still on.
+    static func toggled(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) -> [NewsTopicKey]? {
+        guard let key else { return excluded.isEmpty ? nil : [] }
+        if let i = excluded.firstIndex(of: key) {
+            var out = excluded
+            out.remove(at: i)
+            return out
+        }
+        guard topics.contains(where: { $0.key == key }) else { return nil }
+        let on = topics.filter { !excluded.contains($0.key) }.count
+        guard on > 1 else { return nil }
+        return excluded + [key]
+    }
+
+    /// The row the tap may not turn off (the only topic still on), so the sheet can say so.
+    static func isLastOn(_ key: NewsTopicKey, topics: [NewsTopic], excluded: [NewsTopicKey]) -> Bool {
+        !excluded.contains(key) && topics.filter { !excluded.contains($0.key) }.count == 1
+    }
+
+    /// `newsInterests.exclude` as sent: no repeats, at most `excludedMax`.
+    static func wireExcluded(_ keys: [NewsTopicKey]) -> [Any] {
+        var seen = Set<NewsTopicKey>()
+        return keys.filter { seen.insert($0).inserted }.prefix(excludedMax).map(\.wire)
     }
 }
 
@@ -94,27 +136,35 @@ struct NewsTopicPill: View {
 }
 
 /// THE "FILTER TOPICS" SHEET: medium / large detents with the grabber, the app's round glass X on the
-/// left and the title centred, then one inset-grouped list under "SHOW POSTS ABOUT" with the tick on
-/// the topic that is on. A tap picks it and closes the sheet.
-struct NewsTopicSheet: View {
-    let selected: NewsTopicKey?
-    let topics: [NewsTopic]
+/// left and the title centred, then one inset-grouped list under "SHOW POSTS ABOUT" with a tick on every
+/// topic that is on (all by default). A tap turns a topic off or on and stays open; "All topics" turns
+/// them all on. The last topic on does not go off (a warning tap, and the footer says why). Each tap
+/// is kept at once (`NewsInterestsStore.setExcluded`); the page sends the list when the sheet closes.
+@MainActor struct NewsTopicSheet: View {
     let onClose: () -> Void
-    let onPick: (NewsTopicKey?) -> Void
+    /// Read here (not passed in), so every tap redraws the ticks.
+    private let store = NewsInterestsStore.shared
+
+    init(onClose: @escaping () -> Void) {
+        self.onClose = onClose
+    }
 
     var body: some View {
+        let topics = store.topics
+        let excluded = store.excluded
         VStack(spacing: 0) {
             header
             List {
                 Section {
                     ForEach(NewsTopicFilter.rows(topics)) { row in
-                        Button { onPick(row.key) } label: {
+                        let ticked = NewsTopicFilter.isTicked(row.key, topics: topics, excluded: excluded)
+                        Button { tap(row.key, topics: topics, excluded: excluded) } label: {
                             HStack {
                                 Text(row.title)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
-                                if row.key == selected {
+                                if ticked {
                                     Image(systemName: "checkmark")
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(Color.fariinAction)
@@ -123,10 +173,13 @@ struct NewsTopicSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityAddTraits(row.key == selected ? [.isSelected] : [])
+                        .accessibilityAddTraits(ticked ? [.isSelected] : [])
+                        .accessibilityHint(hint(row.key, topics: topics, excluded: excluded))
                     }
                 } header: {
                     Text("Show posts about")
+                } footer: {
+                    Text("Posts about unticked topics are left out of For you. At least one topic stays on.")
                 }
             }
             .listStyle(.insetGrouped)
@@ -135,6 +188,24 @@ struct NewsTopicSheet: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func tap(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) {
+        guard let next = NewsTopicFilter.toggled(key, topics: topics, excluded: excluded) else {
+            // The last topic on: it stays, and the phone says no. "All topics" while all are on: nothing.
+            if let key, NewsTopicFilter.isLastOn(key, topics: topics, excluded: excluded) {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
+            return
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        store.setExcluded(next)
+    }
+
+    private func hint(_ key: NewsTopicKey?, topics: [NewsTopic], excluded: [NewsTopicKey]) -> String {
+        guard let key else { return "Shows every topic" }
+        if NewsTopicFilter.isLastOn(key, topics: topics, excluded: excluded) { return "At least one topic stays on" }
+        return excluded.contains(key) ? "Shows this topic's posts" : "Leaves this topic's posts out"
     }
 
     private var header: some View {

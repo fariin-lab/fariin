@@ -16,6 +16,9 @@ import Observation
     /// A topic chip tapped (nil = All, 2026-12-03): the list lands a running mode change and the pull
     /// drop, keeps All's place, then For you loads the chip's feed under its skeleton.
     @ObservationIgnored var selectTopic: (NewsTopicKey?) -> Void = { _ in }
+    /// The topics turned off changed and the server has the list (Filter Topics, 2026-12-03): the list
+    /// lands what is running, as for a topic switch, and For you starts over at the top.
+    @ObservationIgnored var refilterForYou: () -> Void = {}
     /// True while the segment shutter runs; the page disables the mode button. Only the list sets it.
     private(set) var isTransitioning: Bool = false
 

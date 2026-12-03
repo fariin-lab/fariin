@@ -256,6 +256,50 @@ struct NewsToast: Identifiable, Equatable {
         }
     }
 
+    /// FILTER TOPICS WITH MANY (owner 2026-12-03): the topics turned off changed and the server has
+    /// the list. All starts over under its skeleton: the first page is a restore, so the recent posts
+    /// the server still allows come back first, without the topics now off (the server filters).
+    /// While one topic is shown, All starts over when it comes back instead. The list calls this
+    /// (it lands a running mode change and the pull drop first).
+    func topicsExcludedChanged() {
+        guard ensureAccount() != nil, didLoadSnapshot else { return }
+        if topic != nil {
+            allStash?.core = []
+            allStash?.exhausted = false
+            allStash?.caughtUp = false
+            allStash?.firstLoadFailed = false
+            allStash?.loadMoreFailed = false
+            allStash?.lastRefreshAt = nil
+            allStash?.fallbackActive = false
+            allStash?.hadCache = false
+            return
+        }
+        feedGen += 1
+        giveBackTask?.cancel()
+        giveBackTask = nil
+        reloadStash = nil
+        isRefreshing = false
+        // The running refresh asked with the old list: nothing waits for it, its answer is dropped.
+        runningRefresh = nil
+        isLoadingMore = false
+        isFillingFallback = false
+        leavingIds = []
+        freshKeys = []
+        seenFresh = []
+        core = []
+        exhausted = false
+        caughtUp = false
+        firstLoadFailed = false
+        loadMoreFailed = false
+        lastRefreshAt = nil
+        fallbackActive = false
+        hadCache = false
+        // The disk copy goes too, so a launch before the first page is in starts with a restore.
+        saveCache()
+        publish()
+        Task { @MainActor [weak self] in _ = await self?.refresh(reason: .open) }
+    }
+
     /// The server filtered by something other than what was asked (the rollout is off for this
     /// account): back to All, and the row hides for the rest of the session.
     private func topicRefused() {
