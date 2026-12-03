@@ -82,6 +82,72 @@ enum NewsPullMath {
 
     /// The retract (ANIMATIONS 5.10, 5.11): `e` = smooth(ramp(t, 0, 0.3)).
     static func retractProgress(_ t: CGFloat) -> CGFloat { smoothstep(ramp(t, 0, 0.3)) }
+
+    /// The hold put on at the finger's lift (5.5): 60 pt, or the pull left when it is less, so the
+    /// list's place under the bar does not change at the lift (a lift under 60 pt no longer reads as
+    /// "scrolled into the list" and folds the search field). Nothing when the list is not pulled.
+    static func holdAtLift(gap g: CGFloat) -> CGFloat { g > 0.5 ? min(g, hold) : 0 }
+}
+
+// MARK: - Pull rules (refresh check 2026-12-03)
+
+/// When a pull may show its drop and start a refresh. Pure, so it is unit-tested.
+struct NewsPullGate: Equatable {
+    /// The drop gives up loading after this long and says "Couldn't refresh"; the fetch carries on
+    /// and its posts go in when they come.
+    static let deadline: TimeInterval = 12
+
+    /// A feed with posts, no shutter, the search field open (not folded) and not in use.
+    static func allowed(isFeed: Bool, shutterRunning: Bool, postCount: Int, fieldOpen: Bool,
+                        searchLive: Bool) -> Bool {
+        isFeed && !shutterRunning && postCount > 0 && fieldOpen && !searchLive
+    }
+
+    /// One refresh per touch: after a refresh starts, the finger has to lift before another can.
+    private(set) var needsLift = false
+
+    /// A drag began. A pull still out (loading, going back, or its posts still waiting) means this
+    /// touch may not start the next refresh when that one ends.
+    mutating func dragBegan(pullOut: Bool) { if pullOut { needsLift = true } }
+    mutating func started() { needsLift = true }
+    mutating func lifted() { needsLift = false }
+
+    /// 5.5: the finger is down past 76 pt, this touch has not refreshed yet, no reveal is pending.
+    func mayStart(fingerDown: Bool, gap: CGFloat, revealPending: Bool) -> Bool {
+        fingerDown && !needsLift && !revealPending && gap >= NewsPullMath.threshold
+    }
+}
+
+/// 5.12: the pulled posts go in once the list has rested 0.38 s after the hold let go; a finger
+/// lift (or a fling ending) starts the 0.38 s again; at 0.9 s they go in whatever the finger does.
+/// Pure (seconds in, answers out); the numbers are `NewsMotion.insertWait` / `insertFallback`.
+struct NewsInsertWait: Equatable {
+    static let rest: TimeInterval = 0.38
+    static let fallback: TimeInterval = 0.9
+
+    let began: TimeInterval
+    private(set) var restFrom: TimeInterval
+
+    init(now: TimeInterval) {
+        began = now
+        restFrom = now
+    }
+
+    /// The finger lifted or a fling stopped: the rest is counted again from here.
+    mutating func cameToRest(now: TimeInterval) { restFrom = max(restFrom, now) }
+
+    func ready(now: TimeInterval, atRest: Bool) -> Bool {
+        let eps = 0.000_5
+        if now - began >= Self.fallback - eps { return true }
+        return atRest && now - restFrom >= Self.rest - eps
+    }
+
+    /// Seconds until the next look: the end of the rest wait, or the fallback once that has passed.
+    func nextCheck(now: TimeInterval) -> TimeInterval {
+        let toRest = restFrom + Self.rest - now
+        let toFallback = began + Self.fallback - now
+        return max(0, toRest > 0 ? min(toRest, toFallback) : toFallback)
+    }
 }
 
 // MARK: - Skeleton (SPEC 8.4, ANIMATIONS 9.1-9.4)

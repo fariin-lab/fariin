@@ -218,9 +218,16 @@ enum NewsListRow: Hashable {
     /// The extra top inset that holds the list down while loading. NOT part of the zero point.
     private var hold: CGFloat = 0
     private var pullStartedAt: CFTimeInterval = 0
-    /// One refresh per pull: the finger has to lift before another can start.
-    private var pullNeedsRelease = false
+    /// One refresh per touch: the finger has to lift before another can start (`NewsPullGate`).
+    private var pullGate = NewsPullGate()
     private var pullTask: Task<Void, Never>?
+    /// Each pull's number: a fetch or a deadline from an older pull never ends the one out now.
+    private var pullToken = 0
+    /// The loading drop gives up after `NewsPullGate.deadline` and says "Couldn't refresh".
+    private var pullDeadlineWork: DispatchWorkItem?
+    /// 5.12: the wait before the held posts go in (from the hold reaching 0; a lift restarts it).
+    private var insertWait: NewsInsertWait?
+    private var insertCheckWork: DispatchWorkItem?
     /// Store changes wait while the drop is out, and go in once it has gone (5.12).
     private var holdChanges = false
     private var pendingApply = false
@@ -357,6 +364,8 @@ enum NewsListRow: Hashable {
         dropClip.isHidden = true
         dropClip.addSubview(drop)
         view.addSubview(dropClip)
+        // The drop is hidden from VoiceOver and a pull needs a drag: "Refresh" runs the same refresh.
+        cv.accessibilityCustomActions = [refreshAccessibilityAction()]
 
         pill.isHidden = true
         // Added: to the top of Added (a jump when newer posts wait); For you: scroll to row 0.
@@ -402,6 +411,8 @@ enum NewsListRow: Hashable {
     }
 
     @objc private func contentSizeChanged() {
+        // The bar's height follows the text size: the open-field top is learnt again.
+        restingTopInset = nil
         BubbleMetrics.contentSizeCategory = UIApplication.shared.preferredContentSizeCategory
         chatFontSize = BubbleMetrics.bodyFont.pointSize
         guard let ds = dataSource else { return }
@@ -454,6 +465,9 @@ enum NewsListRow: Hashable {
         super.viewWillDisappear(animated)
         coveredByPush = true
         NewsSwipeController.openController?.close(animated: false)
+        // Leaving (another tab, a post opened) detaches a pull: the drop goes, its clocks stop; the
+        // fetch carries on and its posts go in on their own (ANIMATIONS 5.10 "Detach").
+        detachPullForLeaving()
         // Leaving the screen lands a running mode change (it must not come back half drawn).
         if morphing || flight != nil || morphOverlay != nil { finishMorph() }
         // The read mark goes out at once when News leaves the screen (SPEC 6.2).
@@ -475,6 +489,9 @@ enum NewsListRow: Hashable {
         let w = collectionView.bounds.width
         if abs(w - lastWidth) > 0.5 {
             lastWidth = w
+            // The open-field top is learnt again for this width (an iPad window resize can make it
+            // smaller; the remembered larger one would keep the pull off).
+            restingTopInset = nil
             updateTopHeight()
             // Line counts depend on the width: re-measure and redraw the rows already made.
             if let ds = dataSource {
@@ -555,6 +572,9 @@ enum NewsListRow: Hashable {
         loadingLink = nil
         endFreshBlock()
         pullTask?.cancel()
+        pullDeadlineWork?.cancel()
+        pullDeadlineWork = nil
+        cancelInsertWait()
         restoreGraceWork?.cancel()
         restoreGraceWork = nil
         pinchLink?.invalidate()
@@ -621,6 +641,7 @@ enum NewsListRow: Hashable {
         // The pull's held answer belongs to the feed that is leaving.
         holdChanges = false
         pendingApply = false
+        cancelInsertWait()
         pullOutcome = nil
         searchLock = nil
         endFreshBlock()
@@ -671,6 +692,11 @@ enum NewsListRow: Hashable {
         searchLock = nil
         lastSearchLive = searchLiveNow
         detachPull(instant: true)
+        // The pull's held answer belongs to the content that is leaving (as `selectTopic`): the new
+        // content's changes and edge loads do not wait for the old drop.
+        holdChanges = false
+        pendingApply = false
+        cancelInsertWait()
         endFreshBlock()
         cascadeAt = nil
         pullOutcome = nil
@@ -1549,6 +1575,7 @@ enum NewsListRow: Hashable {
             self?.openPost(p, action: .open_channel)
             return true
         })
+        if case .feed = content { out.append(refreshAccessibilityAction()) }
         return out
     }
 
@@ -1764,6 +1791,8 @@ enum NewsListRow: Hashable {
         guard isViewLoaded, collectionView.window != nil, case .feed(.forYou) = content else { return }
         let store = NewsForYouStore.shared
         guard let t = store.toast, t.id != shownToastId else { return }
+        // "No new posts right now" waits until the drop has gone back (`finishRetract` shows it).
+        if pullPhase != .idle, t.actionTitle == nil { return }
         shownToastId = t.id
         let undo: (() -> Void)? = t.actionTitle == nil ? nil : { NewsForYouStore.shared.performToastAction(t) }
         NewsUndoToast.show(in: view, text: t.text, symbol: t.actionTitle == nil ? nil : "eye.slash",
@@ -3047,6 +3076,8 @@ enum NewsListRow: Hashable {
         if morphing || flight != nil || morphOverlay != nil { finishMorph() }
         Haptics.prepare(.medium)
         pullHaptic.prepare()
+        // One refresh per touch: a touch that begins while a pull is still out cannot start the next.
+        pullGate.dragBegan(pullOut: pullPhase != .idle || holdChanges)
     }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
@@ -3056,7 +3087,9 @@ enum NewsListRow: Hashable {
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         applyHoldAtLift()
-        pullNeedsRelease = false
+        pullGate.lifted()
+        // 5.12: a lift starts the insert wait's rest again.
+        restartInsertRest()
         if !decelerate {
             noteVisibleRows()
             retryPinchReturn()
@@ -3064,6 +3097,7 @@ enum NewsListRow: Hashable {
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        restartInsertRest()
         noteVisibleRows()
         retryPinchReturn()
     }
@@ -3135,10 +3169,22 @@ enum NewsListRow: Hashable {
         let live = searchLiveNow
         if live != lastSearchLive {
             lastSearchLive = live
+            // Search opening detaches a pull at once, hold included (ANIMATIONS 5.10), and the place
+            // is then kept from where the list is without the hold. The hold's own inset and offset
+            // writes are not read as the bar's change (`pinningPlace`).
+            if live, pullPhase != .idle {
+                let before = cv.contentOffset.y + cv.adjustedContentInset.top
+                pinningPlace = true
+                // Never the inset under a finger: with one on the list the hold lets go on free frames.
+                detachPull(instant: !cv.isTracking)
+                pinningPlace = false
+                topRel += cv.contentOffset.y + cv.adjustedContentInset.top - before
+            }
             searchLock = (rel: topRel, until: CACurrentMediaTime() + Self.searchLockTime)
         }
         if let lock = searchLock {
-            if cv.isTracking || pullPhase != .idle || CACurrentMediaTime() > lock.until {
+            // A drop going back writes nothing to the list; only a hold still on ends the lock.
+            if cv.isTracking || hold > 0 || CACurrentMediaTime() > lock.until {
                 searchLock = nil
             } else {
                 let y = lock.rel - cv.adjustedContentInset.top
@@ -3197,10 +3243,12 @@ enum NewsListRow: Hashable {
 
     // MARK: Pull to refresh (SPEC 8.5 [M49], ANIMATIONS 5; see the note at `PullPhase`)
 
-    /// No pull: search content, no posts, shutter running, field folded or mid-fold.
+    /// No pull: search content or the search field in use (SPEC 8.5), no posts, shutter running,
+    /// field folded or mid-fold.
     private var canPull: Bool {
-        guard case .feed = content, shutterTarget == nil, postCount > 0 else { return false }
-        return fieldOpen
+        guard case .feed = content else { return false }
+        return NewsPullGate.allowed(isFeed: true, shutterRunning: shutterTarget != nil, postCount: postCount,
+                                    fieldOpen: fieldOpen, searchLive: searchLiveNow)
     }
 
     /// The drop's clip starts at the search field's bottom edge (the list's top without the hold), so
@@ -3226,8 +3274,8 @@ enum NewsListRow: Hashable {
                 let d = NewsPullMath.diameter(gap: g)
                 setDrop(top: NewsPullMath.top(gap: g, diameter: d), diameter: d,
                         alpha: NewsPullMath.iconAlpha(gap: g), progress: NewsPullMath.iconProgress(gap: g))
-                // 5.5: finger down, past 76 pt, one refresh per pull, no reveal still pending.
-                if cv.isTracking, cv.isDragging, !pullNeedsRelease, !holdChanges, g >= NewsPullMath.threshold {
+                // 5.5: finger down, past 76 pt, one refresh per touch, no reveal still pending.
+                if pullGate.mayStart(fingerDown: cv.isTracking && cv.isDragging, gap: g, revealPending: holdChanges) {
                     startPull()
                 }
             } else if !dropClip.isHidden {
@@ -3284,8 +3332,11 @@ enum NewsListRow: Hashable {
     private func startPull() {
         guard case .feed(let seg) = content else { return }
         pullPhase = .loading
-        pullNeedsRelease = true
+        pullGate.started()
         holdChanges = true
+        cancelInsertWait()
+        pullToken += 1
+        let token = pullToken
         pullStartedAt = CACurrentMediaTime()
         loadingFromTop = dropTop
         pullOutcome = nil
@@ -3298,6 +3349,11 @@ enum NewsListRow: Hashable {
         link.add(to: .main, forMode: .common)
         loadingLink = link
         updatePill()
+        // A slow or lost network: the drop stops at 12 s and says so; a late answer still goes in.
+        pullDeadlineWork?.cancel()
+        let deadline = DispatchWorkItem { [weak self] in self?.pullFinished(.failed, token: token) }
+        pullDeadlineWork = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + NewsPullGate.deadline, execute: deadline)
         pullTask?.cancel()
         pullTask = Task { @MainActor [weak self] in
             let outcome: NewsPullOutcome
@@ -3305,8 +3361,23 @@ enum NewsListRow: Hashable {
             case .added: outcome = await NewsAddedStore.shared.pullRefresh()
             case .forYou: outcome = await NewsForYouStore.shared.refresh(reason: .pull)
             }
-            self?.pullFinished(outcome)
+            self?.pullFinished(outcome, token: token)
         }
+    }
+
+    private func refreshAccessibilityAction() -> UIAccessibilityCustomAction {
+        UIAccessibilityCustomAction(name: "Refresh") { [weak self] _ in self?.refreshForAccessibility() ?? false }
+    }
+
+    /// VoiceOver's "Refresh": the pull's own path (same fetch, haptic, hold of changes, fresh block,
+    /// toasts) without a drag. The drop starts and stays tucked under the field's edge (its loading
+    /// place with no pull), so nothing jumps; the result is said by the fresh block or the toast.
+    private func refreshForAccessibility() -> Bool {
+        guard isViewLoaded, case .feed = content, shutterTarget == nil, postCount > 0, !searchLiveNow,
+              pullPhase == .idle, !holdChanges else { return false }
+        dropTop = NewsPullMath.restTop - NewsPullMath.hold
+        startPull()
+        return true
     }
 
     /// The finger lifts while loading: the 60 pt hold goes on. Only the inset is written, never the
@@ -3318,18 +3389,25 @@ enum NewsListRow: Hashable {
         let cv = collectionView
         let base = cv.adjustedContentInset.top
         let g = NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: base)
-        hold = NewsPullMath.hold
-        cv.contentInset.top = hold
+        // 60 pt, or the pull left when less: the list's place under the bar stays the same, so the
+        // bar never reads the lift as a scroll into the list (no fold of the search field). Not
+        // pulled at all: no hold (a later lift may still put it on).
+        let h = NewsPullMath.holdAtLift(gap: g)
+        guard h > 0 else { return }
+        hold = h
+        cv.contentInset.top = h
         // UIKit worked out where the list ends before this call, against the old top: its own edge
-        // when the list is pulled down. That edge is now the held top (pulled 60 pt or more) or the
-        // place the finger left (less): the list settles there, never jumps past it.
+        // when the list is pulled down. That edge is now the held top: the list settles there.
         if let target, target.pointee.y < -base + 1 {
-            target.pointee.y = -(base + min(g, NewsPullMath.hold))
+            target.pointee.y = -(base + h)
         }
     }
 
-    private func pullFinished(_ outcome: NewsPullOutcome) {
-        guard pullPhase == .loading else { return }   // detached: already retracting
+    private func pullFinished(_ outcome: NewsPullOutcome, token: Int) {
+        // An older pull's answer, or detached (already retracting), or the deadline already ended it.
+        guard token == pullToken, pullPhase == .loading else { return }
+        pullDeadlineWork?.cancel()
+        pullDeadlineWork = nil
         pullOutcome = outcome
         let wait = max(0, NewsMotion.minLoading - (CACurrentMediaTime() - pullStartedAt))
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.beginRetract() }
@@ -3354,6 +3432,8 @@ enum NewsListRow: Hashable {
         hold = h
         cv.contentInset.top = h
         if glide { cv.contentOffset = CGPoint(x: cv.contentOffset.x, y: -(base + h)) }
+        // 5.12: the insert wait starts when the hold has let go.
+        if h == 0, pullPhase == .retracting { startInsertWait() }
     }
 
     private func beginRetract() {
@@ -3361,6 +3441,10 @@ enum NewsListRow: Hashable {
         pullPhase = .retracting
         loadingLink?.invalidate()
         loadingLink = nil
+        pullDeadlineWork?.cancel()
+        pullDeadlineWork = nil
+        // No hold on (the finger never lifted, or VoiceOver's refresh): the insert wait starts now.
+        if hold == 0 { startInsertWait() }
         let now = CACurrentMediaTime()
         retractFrom = (dropTop, dropDiameter, dropAlpha)
         retractStart = now
@@ -3418,31 +3502,107 @@ enum NewsListRow: Hashable {
         drop.setSpinning(false)
         dropRotation = 0
         setDrop(top: -NewsPullMath.dropMinDiameter, diameter: NewsPullMath.dropMinDiameter, alpha: 0, progress: 0)
-        // New posts wait until the list has rested at its edge (finger up) 0.38 s, at most 0.9 s.
-        DispatchQueue.main.asyncAfter(deadline: .now() + NewsMotion.insertWait) { [weak self] in
-            guard let self else { return }
-            if self.collectionView.isTracking {
-                let rest = NewsMotion.insertFallback - NewsMotion.insertWait
-                DispatchQueue.main.asyncAfter(deadline: .now() + rest) { [weak self] in self?.releaseHeld() }
-            } else {
-                self.releaseHeld()
+        // The drop has gone back: a pull that could not refresh says so, and the store's "No new
+        // posts right now" (held back while the drop was out) shows now. Not while leaving the page.
+        if collectionView.window != nil, !coveredByPush {
+            if pullOutcome == .failed {
+                NewsUndoToast.show(in: view, text: "Couldn't refresh. Check your connection.")
             }
+            showStoreToast()
         }
+        // New posts wait until the list has rested at its edge 0.38 s, at most 0.9 s (5.12). The
+        // wait began when the hold let go; it may already be over.
+        startInsertWait()
+        checkInsertWait()
+    }
+
+    /// News leaves the screen while a pull is out: the drop and the hold go at once and the display
+    /// links stop; the fetch carries on and its posts go in after the insert wait (5.10 "Detach").
+    private func detachPullForLeaving() {
+        guard pullPhase != .idle else { return }
+        detachPull(instant: true)
+        if hold > 0 { setHold(0, glide: false) }
+        retractLink?.invalidate()
+        retractLink = nil
+        finishRetract()
+    }
+
+    // MARK: Insert wait (5.12)
+
+    private func startInsertWait() {
+        guard holdChanges, insertWait == nil else { return }
+        insertWait = NewsInsertWait(now: CACurrentMediaTime())
+        scheduleInsertCheck()
+    }
+
+    /// A finger lifted or a fling stopped: the 0.38 s of rest count again from now.
+    private func restartInsertRest() {
+        guard insertWait != nil else { return }
+        insertWait?.cameToRest(now: CACurrentMediaTime())
+        scheduleInsertCheck()
+    }
+
+    private func scheduleInsertCheck() {
+        insertCheckWork?.cancel()
+        guard let w = insertWait else { return }
+        let work = DispatchWorkItem { [weak self] in self?.checkInsertWait() }
+        insertCheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + w.nextCheck(now: CACurrentMediaTime()), execute: work)
+    }
+
+    private func checkInsertWait() {
+        guard let w = insertWait else { return }
+        guard holdChanges else {
+            cancelInsertWait()
+            return
+        }
+        let cv = collectionView
+        guard w.ready(now: CACurrentMediaTime(), atRest: !cv.isTracking && !cv.isDecelerating) else {
+            scheduleInsertCheck()
+            return
+        }
+        // The drop still going back: `finishRetract` looks again when it is done.
+        guard pullPhase == .idle else { return }
+        releaseHeld()
+    }
+
+    private func cancelInsertWait() {
+        insertWait = nil
+        insertCheckWork?.cancel()
+        insertCheckWork = nil
     }
 
     private func releaseHeld() {
         guard holdChanges, pullPhase == .idle else { return }
+        cancelInsertWait()
         holdChanges = false
         let cv = collectionView
         let atTop = !cv.isTracking && cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
         let outcome = pullOutcome
         pullOutcome = nil
         if pendingApply {
+            let oldIds = ids
+            let pulled: Bool = { if case .posts(_)? = outcome { return true } else { return false } }()
             // Stage 5 (ANIMATIONS 7): a pull that brought posts reveals them as a fresh block.
-            if case .posts(_)? = outcome, case .feed = content { prepareFreshBlock(oldIds: ids) }
-            applyFromSource(slide: atTop && !NewsMotion.reduceMotion)
+            if pulled, case .feed = content { prepareFreshBlock(oldIds: oldIds) }
+            applyFromSource(slide: atTop && !NewsMotion.reduceMotion && cv.window != nil)
+            // Scrolled away from the top: the pulled posts went in above, out of sight; they count
+            // as fresh, so For you's "New posts" pill shows until they are seen.
+            if pulled, !atTop, case .feed(.forYou) = content { markPulledFresh(oldIds: oldIds) }
         }
         updatePill()
         checkEdgesSoon()
+    }
+
+    /// The new post rows at the top (above the first row the list had) become For you's fresh keys.
+    private func markPulledFresh(oldIds: [String]) {
+        let had = Set(oldIds)
+        guard !had.isEmpty else { return }
+        var pks: [String] = []
+        for id in ids {
+            if had.contains(id) { break }
+            if let pk = rows[id]?.post?.pk { pks.append(pk) }
+        }
+        NewsForYouStore.shared.markPulledFresh(pks)
     }
 }

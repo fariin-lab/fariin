@@ -287,6 +287,97 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(NewsPullMath.restTop * 2 + NewsPullMath.dropDiameter, NewsPullMath.hold)
     }
 
+    // MARK: Pull rules (refresh check 2026-12-03)
+
+    func testHoldAtLiftNeverMoreThanThePull() {
+        XCTAssertEqual(NewsPullMath.holdAtLift(gap: 0), 0)
+        XCTAssertEqual(NewsPullMath.holdAtLift(gap: 0.4), 0)
+        XCTAssertEqual(NewsPullMath.holdAtLift(gap: 30), 30)
+        XCTAssertEqual(NewsPullMath.holdAtLift(gap: 60), 60)
+        XCTAssertEqual(NewsPullMath.holdAtLift(gap: 140), 60)
+    }
+
+    func testPullAllowedOnlyOnAnOpenFeedWithoutSearch() {
+        XCTAssertTrue(NewsPullGate.allowed(isFeed: true, shutterRunning: false, postCount: 3, fieldOpen: true,
+                                           searchLive: false))
+        // B1: the search field focused (no text yet) keeps the pull off.
+        XCTAssertFalse(NewsPullGate.allowed(isFeed: true, shutterRunning: false, postCount: 3, fieldOpen: true,
+                                            searchLive: true))
+        XCTAssertFalse(NewsPullGate.allowed(isFeed: false, shutterRunning: false, postCount: 3, fieldOpen: true,
+                                            searchLive: false))
+        XCTAssertFalse(NewsPullGate.allowed(isFeed: true, shutterRunning: true, postCount: 3, fieldOpen: true,
+                                            searchLive: false))
+        XCTAssertFalse(NewsPullGate.allowed(isFeed: true, shutterRunning: false, postCount: 0, fieldOpen: true,
+                                            searchLive: false))
+        XCTAssertFalse(NewsPullGate.allowed(isFeed: true, shutterRunning: false, postCount: 3, fieldOpen: false,
+                                            searchLive: false))
+    }
+
+    func testOneRefreshPerTouch() {
+        var gate = NewsPullGate()
+        XCTAssertFalse(gate.mayStart(fingerDown: true, gap: 75, revealPending: false))
+        XCTAssertTrue(gate.mayStart(fingerDown: true, gap: 76, revealPending: false))
+        XCTAssertFalse(gate.mayStart(fingerDown: false, gap: 90, revealPending: false))
+        XCTAssertFalse(gate.mayStart(fingerDown: true, gap: 90, revealPending: true))
+        gate.started()
+        XCTAssertFalse(gate.mayStart(fingerDown: true, gap: 90, revealPending: false))
+        gate.lifted()
+        XCTAssertTrue(gate.mayStart(fingerDown: true, gap: 90, revealPending: false))
+    }
+
+    func testTouchBegunWhilePullIsOutNeedsALift() {
+        // B9: the first pull's lift came, a new touch began while it was loading; when it ends, the
+        // same touch must not start a second refresh.
+        var gate = NewsPullGate()
+        gate.started()
+        gate.lifted()
+        gate.dragBegan(pullOut: true)
+        XCTAssertFalse(gate.mayStart(fingerDown: true, gap: 120, revealPending: false))
+        gate.lifted()
+        gate.dragBegan(pullOut: false)
+        XCTAssertTrue(gate.mayStart(fingerDown: true, gap: 120, revealPending: false))
+    }
+
+    @MainActor func testInsertWaitNumbersAreTheMotionOnes() {
+        XCTAssertEqual(NewsInsertWait.rest, NewsMotion.insertWait)
+        XCTAssertEqual(NewsInsertWait.fallback, NewsMotion.insertFallback)
+        XCTAssertEqual(NewsPullGate.deadline, 12)
+        XCTAssertGreaterThan(NewsPullGate.deadline, NewsMotion.minLoading)
+    }
+
+    func testInsertWaitRestsThenGoes() {
+        let w = NewsInsertWait(now: 10)
+        XCTAssertFalse(w.ready(now: 10.2, atRest: true))
+        XCTAssertTrue(w.ready(now: 10.38, atRest: true))
+        XCTAssertEqual(w.nextCheck(now: 10), 0.38, accuracy: 0.0001)
+    }
+
+    func testInsertWaitLiftRestartsTheRest() {
+        var w = NewsInsertWait(now: 10)
+        // A finger down at 0.38 s: not yet.
+        XCTAssertFalse(w.ready(now: 10.38, atRest: false))
+        // It lifts at 0.5 s: the rest counts from there (in at 0.88 s, just before the 0.9 s fallback).
+        w.cameToRest(now: 10.5)
+        XCTAssertFalse(w.ready(now: 10.7, atRest: true))
+        XCTAssertEqual(w.nextCheck(now: 10.7), 0.18, accuracy: 0.0001)
+        // A lift at 0.2 s: in at 0.58 s.
+        var v = NewsInsertWait(now: 10)
+        v.cameToRest(now: 10.2)
+        XCTAssertFalse(v.ready(now: 10.5, atRest: true))
+        XCTAssertTrue(v.ready(now: 10.58, atRest: true))
+    }
+
+    func testInsertWaitFallbackIgnoresTheFinger() {
+        var w = NewsInsertWait(now: 10)
+        w.cameToRest(now: 10.6)
+        XCTAssertFalse(w.ready(now: 10.89, atRest: false))
+        XCTAssertTrue(w.ready(now: 10.9, atRest: false))
+        // Not at rest after the rest time: the next look is the fallback.
+        let v = NewsInsertWait(now: 10)
+        XCTAssertEqual(v.nextCheck(now: 10.5), 0.4, accuracy: 0.0001)
+        XCTAssertEqual(v.nextCheck(now: 11), 0)
+    }
+
     // MARK: Layout stacking (8.5)
 
     private final class Source: NSObject, UICollectionViewDataSource {
