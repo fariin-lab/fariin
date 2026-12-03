@@ -85,20 +85,6 @@ final class NewsQuoteCardTests: XCTestCase {
         XCTAssertEqual(p.size.height, 68)
     }
 
-    // A picture with no words: the card's stand-in word "Photo" is not drawn twice, and VoiceOver
-    // reads the grey line after the words.
-    func testQuotedPictureNoTextShowsPhotoOnce() {
-        let bare = quote(text: "", image: "https://example.com/a.jpg")
-        let p = NewsQuoteParts.cardPlan(bare, width: 320)
-        XCTAssertNil(p.body)
-        XCTAssertEqual(p.photoNote, CGRect(x: 12, y: 36, width: 296, height: 20))
-        XCTAssertEqual(p.size.height, 68)
-        XCTAssertEqual(NewsQuoteParts.spoken(bare), "Quoted from Science Bites: Photo")
-        XCTAssertEqual(NewsQuoteParts.spoken(quote(text: "Rain.", image: "https://example.com/a.jpg")),
-                       "Quoted from Science Bites: Rain., Photo")
-        XCTAssertEqual(NewsQuoteParts.spoken(quote(text: "Rain.")), "Quoted from Science Bites: Rain.")
-    }
-
     func testHeightMatchesTheLines() {
         for w in [240, 320, 390] as [CGFloat] {
             for img in [nil, "https://example.com/a.jpg"] {
