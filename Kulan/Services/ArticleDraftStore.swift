@@ -337,7 +337,7 @@ enum ArticleDraftStore {
         } catch let e as ArticleError where e.offline || e.reason == .gone {
             guard let mine else { throw e }
             let s = resume(mine)
-            if e.reason == .gone { await s.restoreAfterGone() } else { s.status = .savedOnPhone }
+            if e.reason == .gone { await s.restoreUnlessPublished() } else { s.status = .savedOnPhone }
             return s
         }
     }
@@ -381,7 +381,7 @@ enum ArticleDraftStore {
             }
         } catch let e as ArticleError {
             guard !deleted else { return }
-            if e.reason == .gone { await restoreAfterGone() } else if e.offline { status = .savedOnPhone }
+            if e.reason == .gone { await restoreUnlessPublished() } else if e.offline { status = .savedOnPhone }
         } catch {
             status = .savedOnPhone
         }
