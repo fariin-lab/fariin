@@ -63,9 +63,8 @@ struct NewsStoriesPage: View {
                                   // SPEC 6.3 [M30]: the accent dot after "Added" while Added has unread.
                                   showsUnreadDot: NewsAddedStore.shared.hasUnread,
                                   onTap: { tapped in segmentTapped(tapped) })
-                // The panel's "NEW" for News (owner 2026-12-03, FeatureBadge): on the island's corner
-                // until this account has opened News once.
-                .featureNewBadgeCorner(.news)
+                // The panel's "New" for News (owner 2026-12-03): the "news" badge spot, on the corner.
+                .newBadgeCorner("news")
                 // Search shows its own results: the island is dimmed and read as dimmed until it ends.
                 .opacity(query.isEmpty ? 1 : 0.5)
                 .disabled(!query.isEmpty)
@@ -112,8 +111,6 @@ struct NewsStoriesPage: View {
         // the store's own willEnterForeground observer, which only runs while `visible`. For you does
         // the same, and every read in progress ends (SPEC 6.7).
         .onDisappear {
-            // News was open once: its "NEW" goes (a page leaving, never a draw).
-            FeatureBadge.markSeen(.news)
             NewsAddedStore.shared.disappear()
             NewsForYouStore.shared.disappear()
             NewsReadMetrics.shared.stop()
@@ -157,7 +154,6 @@ struct NewsStoriesPage: View {
     private var searchActive: Bool { isSearching || !query.isEmpty }
 
     private func segmentTapped(_ tapped: NewsSegment) {
-        FeatureBadge.markSeen(.news)
         // Search shows its own results: the island does nothing until it ends.
         guard query.isEmpty else { return }
         switch NewsPageRules.segmentTap(tapped, selected: model.segment, transitioning: router.isTransitioning) {

@@ -8,7 +8,7 @@ time is ahead. Opening it does not clear it. The server catalog is
 
 The first 12 ids are the old Settings row keys, kept unchanged.
 
-115 spots.
+117 spots.
 
 | id | title | where |
 |---|---|---|
@@ -127,3 +127,5 @@ The first 12 ids are the old Settings row keys, kept unchanged.
 | `chatMenu.info` | Info | Chat > message long-press menu |
 | `chatMenu.pin` | Pin / Unpin | Chat > message long-press menu |
 | `chatMenu.report` | Report | Chat > message long-press menu |
+| `news` | News feed | Stories page > "For you \| Added" switch |
+| `articles.write` | Write an article | Channel > attach sheet > Article tile (admins) |

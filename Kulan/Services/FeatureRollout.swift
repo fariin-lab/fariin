@@ -1,7 +1,5 @@
 import Foundation
-import SwiftUI
 import FirebaseAuth
-import FirebaseFirestore
 
 // ⛔ FEATURE ROLLOUT FROM THE ADMIN PANEL: owner 2026-12-03: "off, only Plus users, same country,
 // all users, random 10% users", the way the reference app opens a feature step by step. Every new
@@ -9,7 +7,8 @@ import FirebaseFirestore
 //
 //   rollout:   { <key>: { state: "off"|"limited"|"all", users: [uid], plusOnly: Bool,
 //                         countries: ["SO", ...], percent: 0-100 } }
-//   newBadges: { <key>: { on: Bool, until: Timestamp|null } }   (feature keys only, see FeatureBadge)
+//   The "New" pill on each feature's door is an ordinary NewBadgeSpots spot ("news",
+//   "articles.write"), set in the panel like every other spot.
 //
 // The rule, the same on the server (keep the two in step):
 //   • "all"      -> on for everyone.
@@ -189,112 +188,4 @@ enum MyCountry {
         961:LB;962:JO;963:SY;964:IQ;965:KW;966:SA;967:YE;968:OM;970:PS;971:AE;972:IL;973:BH;
         974:QA;975:BT;976:MN;977:NP;992:TJ;993:TM;994:AZ;995:GE;996:KG;998:UZ
         """.replacingOccurrences(of: "\n", with: "")
-}
-
-// MARK: - "NEW" on a rolled-out feature
-
-/// ⛔ THE "NEW" PILL ON A FEATURE'S DOOR: owner 2026-12-03 ("I can give a NEW badge from the admin
-/// panel"): `config/features.newBadges.<feature key> = { on: true, until: Timestamp|null }`. Shown
-/// while it is on and the end time (if any) is ahead, and only until this account opens the feature
-/// once (`markSeen`, called from the door's action, never from a draw). Spot badges (the older
-/// `{ "<spot id>": ms }` entries, `NewBadges`) are separate and unchanged.
-enum FeatureBadge {
-    static let storeKey = "remoteFeatures.featureBadges.v1"
-    static let seenKey = "remoteFeatures.featureBadgeSeen.v1"
-
-    /// Feature key -> end time in ms, 0 = no end. Only feature keys are read; a spot id or a plain
-    /// number under a spot id is the older badge and is left to `NewBadges`.
-    static func parse(_ raw: Any?) -> [String: Double] {
-        guard let d = raw as? [String: Any] else { return [:] }
-        var out: [String: Double] = [:]
-        for key in FeatureKey.allCases {
-            guard let v = d[key.rawValue] else { continue }
-            if let m = v as? [String: Any] {
-                guard (m["on"] as? Bool) == true else { continue }
-                if let ts = m["until"] as? Timestamp {
-                    out[key.rawValue] = ts.dateValue().timeIntervalSince1970 * 1000
-                } else if let n = m["until"] as? NSNumber, n.doubleValue > 0 {
-                    out[key.rawValue] = n.doubleValue
-                } else {
-                    out[key.rawValue] = 0
-                }
-            } else if let n = v as? NSNumber, n.doubleValue > 0 {
-                out[key.rawValue] = n.doubleValue
-            }
-        }
-        return out
-    }
-
-    /// The saved copy (what `parse` produced last time).
-    static func loadStored() -> [String: Double] {
-        (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Double]) ?? [:]
-    }
-
-    private static func seenId(_ key: FeatureKey, uid: String) -> String { uid + "|" + key.rawValue }
-
-    /// When this account's pill for `key` ends (distantFuture = no end), or nil for no pill. Read
-    /// from a view, so it redraws when the panel or `markSeen` changes it.
-    @MainActor static func until(_ key: FeatureKey) -> Date? {
-        guard let end = LiveFeatures.shared.featureBadges[key.rawValue],
-              let uid = Auth.auth().currentUser?.uid,
-              !LiveFeatures.shared.featureBadgeSeen.contains(seenId(key, uid: uid)) else { return nil }
-        return end > 0 ? Date(timeIntervalSince1970: end / 1000) : .distantFuture
-    }
-
-    /// This account opened the feature: its pill never shows again on this phone. Called from a
-    /// tap or a page's appear/disappear, never from a body (no UserDefaults write during layout).
-    @MainActor static func markSeen(_ key: FeatureKey) {
-        guard let uid = Auth.auth().currentUser?.uid else { return }
-        let id = seenId(key, uid: uid)
-        guard !LiveFeatures.shared.featureBadgeSeen.contains(id) else { return }
-        LiveFeatures.shared.featureBadgeSeen.insert(id)
-        UserDefaults.standard.set(Array(LiveFeatures.shared.featureBadgeSeen), forKey: seenKey)
-    }
-}
-
-/// The "NEW" pill in the app's action colour (black on light, white on dark), for a feature's door.
-/// Draws nothing (and takes no room) while the feature has no pill for this account. The timeline
-/// wakes once, at the end time, so an open screen loses it on time.
-struct FeatureNewPill: View {
-    let key: FeatureKey
-    /// The corner size, for icon tiles.
-    var small = false
-
-    var body: some View {
-        if let until = FeatureBadge.until(key) {
-            TimelineView(.explicit([until])) { _ in
-                if Date() < until {
-                    Text("NEW")
-                        .font(.system(size: small ? 9 : 11, weight: .bold))
-                        .foregroundStyle(Color.onFariinAction)
-                        .padding(.horizontal, small ? 5 : 6)
-                        .padding(.vertical, small ? 2 : 3)
-                        .background(Color.fariinAction, in: Capsule())
-                        .fixedSize()
-                        .accessibilityLabel("New")
-                }
-            }
-        }
-    }
-}
-
-extension View {
-    /// The feature's "NEW" pill on the top-right corner, for icon tiles (same place as
-    /// `newBadgeCorner`). Nothing is drawn for nil or while the feature has no pill for me.
-    func featureNewBadgeCorner(_ key: FeatureKey?) -> some View { modifier(FeatureNewBadgeCornerMark(key: key)) }
-}
-
-struct FeatureNewBadgeCornerMark: ViewModifier {
-    let key: FeatureKey?
-    func body(content: Content) -> some View {
-        if let key, FeatureBadge.until(key) != nil {
-            content.overlay(alignment: .topTrailing) {
-                FeatureNewPill(key: key, small: true)
-                    .offset(x: 6, y: -6)
-                    .allowsHitTesting(false)
-            }
-        } else {
-            content
-        }
-    }
 }
