@@ -1,4 +1,5 @@
 import UIKit
+import Combine
 
 // THE NON-TEXT PARTS OF THE EDITOR PAGE (SPEC.md 4.3.3, 4.3.6, 11.3): the title field, the cover,
 // pictures, dividers and the quiet row for a block this build does not know. Each object can be
@@ -225,8 +226,13 @@ final class ArticleTitleView: UITextView {
 final class ArticleUploadBadge: UIView {
     enum State { case done, uploading, failed }
     var onRetry: (() -> Void)?
+    /// The `UploadProgress` id of this picture's upload ("article-<key>"): the ring fills with the
+    /// bytes sent; the spinner shows until the first bytes go (slot and link still being asked).
+    var progressId: String? { didSet { if progressId != oldValue { showProgress() } } }
     private let ring = ArticleEditorUI.glass()
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private let arc = CAShapeLayer()
+    private var progressWatch: AnyCancellable?
     private lazy var retry: UIVisualEffectView = ArticleEditorUI.pill([
         ArticleEditorUI.textButton("Retry", size: 14, weight: .semibold) { [weak self] in self?.onRetry?() },
     ])
@@ -236,6 +242,13 @@ final class ArticleUploadBadge: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         ring.contentView.addSubview(spinner)
+        arc.fillColor = UIColor.clear.cgColor
+        arc.strokeColor = UIColor.label.cgColor
+        arc.lineWidth = 2
+        arc.lineCap = .round
+        arc.strokeEnd = 0
+        arc.isHidden = true
+        ring.contentView.layer.addSublayer(arc)
         addSubview(ring)
         addSubview(retry)
         update()
@@ -247,10 +260,32 @@ final class ArticleUploadBadge: UIView {
     private func update() {
         ring.isHidden = state != .uploading
         retry.isHidden = state != .failed
-        if state == .uploading { spinner.startAnimating() } else { spinner.stopAnimating() }
         isUserInteractionEnabled = state == .failed
         accessibilityLabel = state == .uploading ? "Uploading" : (state == .failed ? "Upload failed. Retry" : nil)
+        if state == .uploading {
+            if progressWatch == nil {
+                // objectWillChange fires before the write: the hop to the next main turn reads the new value.
+                progressWatch = UploadProgress.shared.objectWillChange
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in self?.showProgress() }
+            }
+        } else {
+            progressWatch = nil
+        }
+        showProgress()
         setNeedsLayout()
+    }
+
+    /// Spinner until bytes move, then a thin ring that fills.
+    private func showProgress() {
+        let f = state == .uploading ? (UploadProgress.shared.fraction(progressId) ?? 0) : 0
+        let filling = state == .uploading && f > 0
+        arc.isHidden = !filling
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arc.strokeEnd = CGFloat(f)
+        CATransaction.commit()
+        if state == .uploading, !filling { spinner.startAnimating() } else { spinner.stopAnimating() }
     }
 
     override func layoutSubviews() {
@@ -258,6 +293,10 @@ final class ArticleUploadBadge: UIView {
         ring.frame = CGRect(x: bounds.width - 28, y: 0, width: 28, height: 28)
         spinner.center = CGPoint(x: 14, y: 14)
         spinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+        arc.frame = CGRect(x: 0, y: 0, width: 28, height: 28)
+        arc.path = UIBezierPath(arcCenter: CGPoint(x: 14, y: 14), radius: 8, startAngle: -.pi / 2,
+                                endAngle: .pi * 1.5, clockwise: true).cgPath
+        arc.strokeColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
         let w: CGFloat = 84
         retry.frame = CGRect(x: bounds.width - w, y: 0, width: w, height: 34)
     }
