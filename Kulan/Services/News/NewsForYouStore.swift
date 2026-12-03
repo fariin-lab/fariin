@@ -66,6 +66,9 @@ struct NewsToast: Identifiable, Equatable {
     var firstLoadFailed = false
     var loadMoreFailed = false
     var lastRefreshAt: Date? = nil
+    /// The phone is picking its own rows after an empty server answer (`fillFallback`): the list
+    /// keeps its skeleton rather than flashing "No posts for you yet" first.
+    var isFillingFallback = false
     var freshKeys: [String] = []
     var seenFresh: Set<String> = []
     /// Persisted; every batch and the cache are filtered by these.
@@ -198,7 +201,10 @@ struct NewsToast: Identifiable, Equatable {
     func refresh(reason: NewsRefreshReason) async -> NewsPullOutcome {
         guard let me = ensureAccount(), didLoadSnapshot else { return .nothing }
         if isRefreshing { return .nothing }
-        let first = postCount == 0 && (reloadStash?.isEmpty ?? true)
+        // Rows the phone picked itself (`fillFallback`) are not the server's: ask as a first load.
+        // They stay on screen while the server is asked, and give way only to a real answer.
+        let wasFallback = fallbackActive
+        let first = (postCount == 0 || wasFallback) && (reloadStash?.isEmpty ?? true)
         let ep = epoch
         isRefreshing = true
         if first { firstLoadFailed = false }
@@ -236,12 +242,23 @@ struct NewsToast: Identifiable, Equatable {
             core = base
             if first, postCount == 0 { firstLoadFailed = true }
             publish()
+            // The server could not answer: the phone's own pick rather than an error page.
+            if first, postCount == 0 { await fillFallback(me, ep) }
             return .failed
         }
         lastRefreshAt = Date()
         if !first { exhausted = false }
         caughtUp = page.caughtUp
-        let r = merged(base, page, refresh: !first)
+        let r = merged(wasFallback ? [] : base, page, refresh: !first)
+        if wasFallback, !r.items.contains(where: NewsForYouStore.isPost) {
+            // Still nothing from the server: the phone's pick stays as it is.
+            caughtUp = false
+            exhausted = true
+            publish()
+            if reason == .pull { show(NewsToast(text: "No new posts right now")) }
+            return .nothing
+        }
+        fallbackActive = false
         core = r.items
         if first {
             exhausted = page.exhausted && r.added == 0
@@ -253,10 +270,94 @@ struct NewsToast: Identifiable, Equatable {
         // The disk copy first, then the rows (SPEC 6.4 [M74]).
         saveCache()
         publish()
-        if reason == .pull, r.added == 0 {
+        // ⛔ NEVER THE BARE EMPTY PAGE WHILE POSTS EXIST (owner 2026-12-03, "No posts for you yet /
+        // Refresh"). The server's pick came back empty (channels not tagged yet, or every listed
+        // channel is the reader's own): the phone fills For you itself (`fillFallback`).
+        if postCount == 0 { await fillFallback(me, ep) }
+        if reason == .pull, r.added == 0, !fallbackActive {
             show(NewsToast(text: "No new posts right now"))
         }
         return r.added > 0 ? .posts(r.added) : .nothing
+    }
+
+    nonisolated static func isPost(_ item: NewsItem) -> Bool {
+        if case .post = item { return true }
+        return false
+    }
+
+    // MARK: - The phone's own pick (owner 2026-12-03)
+
+    /// The rows on screen were picked by the phone, not the server (see `fillFallback`).
+    @ObservationIgnored private var fallbackActive = false
+    /// Channels asked, posts per channel, rows kept.
+    static let fallbackChannels = 12
+    static let fallbackPerChannel = 5
+    static let fallbackMax = 40
+
+    /// FOR YOU WHEN THE SERVER HAS NOTHING: the newest posts of the channels this account already
+    /// reads (followed, News-only follows, and run ones; the same set Added reads, so every read is
+    /// one the rules already allow), ranked by `NewsForYouFallbackRank`. At most 12 channels with a
+    /// post in the last week, 5 posts each: a capped, one-off cost, only when the server answered
+    /// empty. No load more (`exhausted`), never written to the disk copy, and the next refresh asks
+    /// the server again as a first load.
+    private func fillFallback(_ me: String, _ ep: Int) async {
+        isFillingFallback = true
+        defer { if epoch == ep { isFillingFallback = false } }
+        // The channel lists answer a moment after launch: wait up to 3 s for them.
+        var snap = NewsAddedSources.snapshot(me: me)
+        var waited = 0
+        while !snap.loaded, waited < 6 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard epoch == ep, uid == me else { return }
+            snap = NewsAddedSources.snapshot(me: me)
+            waited += 1
+        }
+        let weekAgo = NewsTime.nowMs() - 7 * 86_400_000
+        var refs: [String: NewsChannelRef] = [:]
+        var order: [(cid: String, ms: Int64)] = []
+        for cid in snap.ids where !hiddenChannels.contains(cid) {
+            if let h = snap.heads[cid] {
+                if let top = h.top {
+                    guard top.ms >= weekAgo else { continue }
+                    order.append((cid: cid, ms: top.ms))
+                } else if h.topUnknown {
+                    order.append((cid: cid, ms: 0))
+                } else {
+                    continue
+                }
+                refs[cid] = h.ref
+            } else {
+                refs[cid] = NewsChannelRef(cid: cid, title: snap.fallbackTitles[cid] ?? "Channel", photoRef: nil,
+                                           photoUrl: nil, verified: false, colorIndex: nil)
+                order.append((cid: cid, ms: 0))
+            }
+        }
+        let picked = order.sorted { $0.ms != $1.ms ? $0.ms > $1.ms : $0.cid < $1.cid }
+            .prefix(Self.fallbackChannels).map { $0.cid }
+        guard !picked.isEmpty else { return }
+        let fetcher = NewsFirestorePageFetcher(channels: refs)
+        let per = Self.fallbackPerChannel
+        var found: [NewsPost] = []
+        await withTaskGroup(of: [NewsPost].self) { group in
+            for cid in picked {
+                group.addTask {
+                    let result = await fetcher.page(cid: cid, direction: .older, boundary: nil, limit: per)
+                    if case .success(let page) = result { return page.posts }
+                    return []
+                }
+            }
+            for await list in group { found.append(contentsOf: list) }
+        }
+        guard epoch == ep, uid == me, postCount == 0 || fallbackActive else { return }
+        let keep = found.filter { !hiddenChannels.contains($0.channel.cid) && !hiddenPostKeys.contains($0.pk) }
+        let ranked = NewsForYouFallbackRank.rank(keep, nowMs: NewsTime.nowMs(), max: Self.fallbackMax)
+        guard !ranked.isEmpty else { return }
+        fallbackActive = true
+        exhausted = true
+        caughtUp = false
+        firstLoadFailed = false
+        core = ranked.map { NewsItem.post($0) }
+        publish()
     }
 
     /// Retry from a status row: the first load, or the failed load more.
@@ -514,6 +615,8 @@ struct NewsToast: Identifiable, Equatable {
         firstLoadFailed = false
         loadMoreFailed = false
         lastRefreshAt = nil
+        fallbackActive = false
+        isFillingFallback = false
         freshKeys = []
         seenFresh = []
         hiddenChannels = []
@@ -708,11 +811,44 @@ struct NewsToast: Identifiable, Equatable {
     }
 
     private func saveCache() {
-        guard let uid, didLoadSnapshot else { return }
+        // The phone's own pick is never kept as if the server had sent it.
+        guard let uid, didLoadSnapshot, !fallbackActive else { return }
         // During a reload the old rows are what the disk keeps.
         let rows = reloadStash ?? core
         NewsDisk.save(NewsForYouSnapshot.make(items: rows, hiddenChannels: hiddenChannels,
                                               hiddenPostKeys: hiddenPostKeys, nowMs: NewsTime.nowMs()),
                       name: NewsForYouSnapshot.name, uid: uid)
+    }
+}
+
+/// How the phone ranks its own For you pick: reach (views, and reactions counted five times) over
+/// age, so a well-read post from this morning beats a quiet one from a minute ago, and a big post
+/// from last week sinks under both. At most 3 posts from one channel, so one busy channel does not
+/// fill the page. Pure, so it can be tested.
+enum NewsForYouFallbackRank {
+    static let perChannelMax = 3
+
+    static func score(_ p: NewsPost, nowMs: Int64) -> Double {
+        let reach = Double(max(0, p.views)) + 5 * Double(max(0, p.topReaction?.total ?? 0)) + 1
+        let ageH = max(0, Double(nowMs - p.pos.ms) / 3_600_000)
+        return reach / pow(ageH + 2, 1.5)
+    }
+
+    static func rank(_ posts: [NewsPost], nowMs: Int64, max limit: Int) -> [NewsPost] {
+        var seen = Set<String>()
+        let unique = posts.filter { seen.insert($0.id).inserted }
+        let sorted = unique.sorted { a, b in
+            let sa = score(a, nowMs: nowMs), sb = score(b, nowMs: nowMs)
+            return sa != sb ? sa > sb : b.pos < a.pos
+        }
+        var perChannel: [String: Int] = [:]
+        var out: [NewsPost] = []
+        for p in sorted where out.count < limit {
+            let n = perChannel[p.channel.cid, default: 0]
+            guard n < perChannelMax else { continue }
+            perChannel[p.channel.cid] = n + 1
+            out.append(p)
+        }
+        return out
     }
 }

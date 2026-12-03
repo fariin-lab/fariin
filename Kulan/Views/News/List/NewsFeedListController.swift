@@ -643,6 +643,8 @@ enum NewsListRow: Hashable {
             _ = f.isRefreshing
             _ = f.firstLoadFailed
             _ = f.loadMoreFailed
+            _ = f.lastRefreshAt
+            _ = f.isFillingFallback
             // Stage 3: leaving rows fade, the toast shows, the pill follows the fresh posts.
             _ = f.leavingIds
             _ = f.toast
@@ -790,8 +792,15 @@ enum NewsListRow: Hashable {
                 }
             }
             if r.isEmpty {
+                // ONE STATE AT A TIME (owner 2026-12-03: the skeleton and "No posts for you yet" on
+                // top of each other). The skeleton belongs to the first load only, and to the phone's
+                // own pick while it is fetched. The empty row only after a load has FINISHED with
+                // nothing, and it then stays put through a later refresh instead of flipping back to
+                // the skeleton (that flip, between the snapshot read and the refresh starting, was the
+                // overlap: one fading out while the other came in).
+                if f.isFillingFallback { return [] }
                 if f.firstLoadFailed { return [.status(.error)] }
-                if f.didLoadSnapshot && !f.isRefreshing { return [.status(.emptyForYou)] }
+                if f.lastRefreshAt != nil { return [.status(.emptyForYou)] }
                 return []
             }
             if f.loadMoreFailed { r.append(.status(.loadMoreFailed)) }
@@ -859,7 +868,10 @@ enum NewsListRow: Hashable {
         snap.appendItems(newIds, toSection: 0)
         if !changed.isEmpty { snap.reconfigureItems(changed) }
         layout.invalidateLayout()
-        dataSource.apply(snap, animatingDifferences: animated)
+        // A lone status row coming or going swaps with the skeleton at once: an animated fade here
+        // left the row on screen over the skeleton (owner 2026-12-03).
+        let statusSwap = oldPosts == 0 && !newIds.contains(where: { newRows[$0]?.post != nil })
+        dataSource.apply(snap, animatingDifferences: animated && !statusSwap)
         rows = newRows
         let live = Set(newIds)
         measured = measured.filter { live.contains($0.key) }
@@ -885,21 +897,13 @@ enum NewsListRow: Hashable {
         if case .feed(.added) = content {
             for (i, p) in NewsAddedStore.shared.entries.enumerated() { entryIndex[p.id] = i }
         }
+        // ⛔ ONE RUN PER POST (owner 2026-12-03, Added: "Sahra x3, the avatar only on the first row,
+        // the next rows have none" = confusing). Same-channel posts in a row are no longer grouped
+        // under one floating avatar: every post row carries its own channel picture.
         var out: [ClosedRange<Int>] = []
-        var start: Int?
-        var cid = ""
-        for (i, id) in ids.enumerated() {
-            guard let p = rows[id]?.post else {
-                if let s = start { out.append(s...(i - 1)) }
-                start = nil
-                continue
-            }
-            if start != nil, p.channel.cid == cid { continue }
-            if let s = start { out.append(s...(i - 1)) }
-            start = i
-            cid = p.channel.cid
+        for (i, id) in ids.enumerated() where rows[id]?.post != nil {
+            out.append(i...i)
         }
-        if let s = start, !ids.isEmpty { out.append(s...(ids.count - 1)) }
         runs = out
     }
 
@@ -2650,10 +2654,11 @@ enum NewsListRow: Hashable {
             avatarLayer.addSubview(v)
             avatarViews[key] = v
         }
-        let ref = ch.photoRef ?? ""
+        // The row's own photo, else the chat list's copy of the channel; no photo = its letter.
+        let ref = NewsChannelFace.photoRef(ch) ?? ""
         guard avatarRefs[key] != ref else { return v }
         avatarRefs[key] = ref
-        v.image = nil
+        v.image = NewsChannelFace.letterImage(ch, side: NewsExpandedMetrics.avatar)
         guard !ref.isEmpty else { return v }
         let size = CGSize(width: NewsExpandedMetrics.avatar, height: NewsExpandedMetrics.avatar)
         if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
@@ -2661,10 +2666,10 @@ enum NewsListRow: Hashable {
             return v
         }
         let cid = ch.cid
-        let direct = ch.photoUrl
+        let direct = ch.photoRef == ref ? ch.photoUrl : nil
         Task { @MainActor [weak self, weak v] in
             let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid, direct: direct)
-            guard let self, let v, self.avatarViews[key] === v, self.avatarRefs[key] == ref else { return }
+            guard let self, let v, self.avatarViews[key] === v, self.avatarRefs[key] == ref, let img else { return }
             v.image = img
         }
         return v

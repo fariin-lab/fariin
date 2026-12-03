@@ -256,3 +256,45 @@ final class NewsCardView: UIView {
         root.center = CGPoint(x: area.midX, y: area.midY)
     }
 }
+
+// MARK: - Channel face (owner 2026-12-03: every row shows its channel's picture)
+
+/// The picture a News row draws for its channel. A row built before its channel's head was read
+/// (a channel past the live slots, or one drawn from the disk copy) carries no `photoRef`, and the
+/// row used to keep a bare grey circle for good. This asks the chat list's own copy of the channel
+/// for its photo, and when there is no photo at all it draws the channel's letter on its colour,
+/// as the chat list does. Main actor, memory only: safe in a cell's configure.
+@MainActor enum NewsChannelFace {
+    /// The channel's photo ref: the row's own, else the followed channel's live document, else the
+    /// chat list's conversation (a channel I run or joined as a member).
+    static func photoRef(_ ch: NewsChannelRef) -> String? {
+        if let r = ch.photoRef, !r.isEmpty { return r }
+        if let r = ChannelFollows.shared.liveDoc(ch.cid)?.avatarUrl, !r.isEmpty { return r }
+        if let c = ConversationsRepository.shared.conversations.first(where: { $0.id == ch.cid }),
+           let r = c.avatarUrl, !r.isEmpty { return r }
+        return nil
+    }
+
+    private static let letters = NSCache<NSString, UIImage>()
+
+    /// The channel's first letter, white on its colour, `side` points across.
+    static func letterImage(_ ch: NewsChannelRef, side: CGFloat) -> UIImage {
+        let title = ch.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letter = title.first.map { String($0).uppercased() } ?? "#"
+        let key = "\(ch.cid)|\(letter)|\(Int(side))" as NSString
+        if let hit = letters.object(forKey: key) { return hit }
+        let colour = NewsChannelColor.color(cid: ch.cid, colorIndex: ch.colorIndex)
+        let size = CGSize(width: side, height: side)
+        let img = UIGraphicsImageRenderer(size: size).image { _ in
+            colour.setFill()
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+            let font = UIFont.systemFont(ofSize: max(7, side * 0.46), weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+            let s = NSAttributedString(string: letter, attributes: attrs)
+            let b = s.size()
+            s.draw(at: CGPoint(x: (side - b.width) / 2, y: (side - b.height) / 2))
+        }
+        letters.setObject(img, forKey: key)
+        return img
+    }
+}

@@ -233,9 +233,11 @@ final class NewsCompactCell: UICollectionViewCell {
 
     private func loadAvatar(_ post: NewsPost) {
         avatarTask?.cancel()
-        avatarView.image = nil
         let ch = post.channel
-        guard let ref = ch.photoRef, !ref.isEmpty else { return }
+        // The letter first (never a bare grey circle), the photo over it when it lands.
+        let letter = NewsChannelFace.letterImage(ch, side: NewsRowMetrics.avatar)
+        avatarView.image = letter
+        guard let ref = NewsChannelFace.photoRef(ch) else { return }
         // Sizes are POINTS: the loader multiplies by the screen scale itself.
         let size = CGSize(width: NewsRowMetrics.avatar, height: NewsRowMetrics.avatar)
         if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
@@ -244,7 +246,7 @@ final class NewsCompactCell: UICollectionViewCell {
         }
         let id = post.id
         let cid = ch.cid
-        let direct = ch.photoUrl
+        let direct = ch.photoRef == ref ? ch.photoUrl : nil
         avatarTask = Task { @MainActor [weak self] in
             let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid, direct: direct)
             guard !Task.isCancelled, let self, self.post?.id == id, let img else { return }

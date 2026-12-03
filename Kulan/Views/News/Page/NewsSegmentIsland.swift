@@ -1,12 +1,16 @@
 import SwiftUI
 import UIKit
 
-/// THE SEGMENT ISLAND in the Stories bar (newsfeed SPEC 8.1): a glass capsule 40 tall with equal
-/// halves, "For you" | "Added". The selected half is a filled pill inset 3; tap only. Stage 1 passes
-/// `[.added]`, so the capsule holds the one half (For you hidden until stage 3).
+/// THE SEGMENT SWITCH in the Stories bar (newsfeed SPEC 8.1): "For you" | "Added".
 ///
-/// The selected pill slides on the 0.4 s bezier (ANIMATIONS 1.5 rides the header transition). Reduce
-/// Motion (stage 5 pass, fade only): the pill fades out of one half and into the other over 0.2 s.
+/// ⛔ APPLE'S OWN SEGMENTED CONTROL, NOT OURS (owner 2026-12-03: "it is a fake bar and fake liquid
+/// glass, use native liquid glass, not custom"). It was a hand-drawn capsule with our glass helper
+/// and a sliding pill; it is now the plain `Picker` with `.pickerStyle(.segmented)` in the bar's
+/// principal slot, the same three lines as the calls page's All/Missed bar and the story picker's
+/// Photos/Collections bar, so iOS 26 draws its own Liquid Glass, selection and motion.
+///
+/// The Added unread dot (SPEC 6.3) cannot live inside a segment's label (a segmented control draws
+/// text only), so it sits on top, just after the word "Added", and never takes a touch.
 struct NewsSegmentIsland: View {
     let segments: [NewsSegment]
     let selected: NewsSegment
@@ -14,13 +18,10 @@ struct NewsSegmentIsland: View {
     let showsUnreadDot: Bool
     let onTap: (NewsSegment) -> Void
 
-    @Namespace private var lens
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Two halves make the spec's 228 minimum width; one half is half of it.
+    /// The control's width: two segments as wide as the old island (SPEC 8.1, 228 minimum).
     static let halfWidth: CGFloat = 114
-    static let height: CGFloat = 40
-    static let pillInset: CGFloat = 3
+    /// The dot's centre from the right edge of the "Added" half (just after the word at 13 pt).
+    static let dotTrailing: CGFloat = 24
 
     init(segments: [NewsSegment], selected: NewsSegment, showsUnreadDot: Bool,
          onTap: @escaping (NewsSegment) -> Void) {
@@ -30,63 +31,35 @@ struct NewsSegmentIsland: View {
         self.onTap = onTap
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(segments, id: \.self) { s in
-                half(s)
-            }
-        }
-        .liquidGlass(Capsule())
-        // ANIMATIONS 1.4/1.5: the pill rides the header transition, the 0.4 s bezier (not a spring).
-        // Reduce Motion: a 0.2 s crossfade (the pill is not matched, so it does not travel).
-        .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : NewsMotion.curve(0.4), value: selected)
+    private var selection: Binding<NewsSegment> {
+        Binding(get: { selected }, set: { onTap($0) })
     }
 
-    /// Screen 9: the selected half is solid white in light mode, a soft white lift in dark mode.
-    private static let pillFill = Color(UIColor { t in
-        t.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.16) : UIColor.systemBackground
-    })
+    private var dotShown: Bool { showsUnreadDot && segments.last == .added }
 
-    private func half(_ s: NewsSegment) -> some View {
-        let isSelected = s == selected
-        let dot = s == .added && showsUnreadDot
-        return Button { onTap(s) } label: {
-            HStack(spacing: 5) {
-                Text(Self.title(s))
-                    .font(.subheadline.weight(.semibold))   // 15 semibold at the default size
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                if dot {
-                    Circle().fill(Color.fariinAction).frame(width: 6, height: 6)
-                }
+    var body: some View {
+        Picker("Feed", selection: selection) {
+            ForEach(segments, id: \.self) { s in
+                Text(Self.title(s)).tag(s)
             }
-            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-            .padding(.horizontal, 10)
-            // A fixed half, never `maxWidth: .infinity`: in the bar's principal slot that would
-            // stretch the island across the whole bar.
-            .frame(width: Self.halfWidth, height: Self.height)
-            .background {
-                if isSelected {
-                    if reduceMotion {
-                        Capsule()
-                            .fill(Self.pillFill)
-                            .padding(Self.pillInset)
-                            .transition(.opacity)
-                    } else {
-                        Capsule()
-                            .fill(Self.pillFill)
-                            .padding(Self.pillInset)
-                            .matchedGeometryEffect(id: "newsIslandLens", in: lens)
-                    }
-                }
-            }
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .pickerStyle(.segmented)
+        .frame(width: Self.halfWidth * CGFloat(max(1, segments.count)))
+        .overlay(alignment: .trailing) { unreadDot }
         // SPEC 8.11 / 21: capped so the bar never overflows at the largest sizes.
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        .accessibilityLabel(dot ? "\(Self.title(s)), unread" : Self.title(s))
-        .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
+        .accessibilityValue(dotShown ? "Added has unread posts" : "")
+    }
+
+    @ViewBuilder private var unreadDot: some View {
+        if dotShown {
+            Circle()
+                .fill(Color.fariinAction)
+                .frame(width: 6, height: 6)
+                .padding(.trailing, Self.dotTrailing - 3)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     static func title(_ s: NewsSegment) -> String {
