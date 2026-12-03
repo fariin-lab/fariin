@@ -521,7 +521,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     }
 }
 
-/// One photo / video / GIF in the expanded gallery: corner 8, aspect fill, the video's length 8 pt in.
+/// One photo / video / GIF in the expanded gallery: corner 16 continuous, aspect fill, the video's length 8 pt in.
 final class NewsGalleryItemView: UIView {
     private let image = UIImageView()
     private let videoLabel = UILabel()

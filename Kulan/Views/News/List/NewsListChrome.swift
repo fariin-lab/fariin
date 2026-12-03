@@ -289,6 +289,12 @@ final class NewsPullLoaderGlyph: UIView {
         CATransaction.commit()
     }
 
+    /// Made before the page is on screen: take the window's light/dark the moment it joins one.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { updateColors() }
+    }
+
     private func updateColors() {
         arc.strokeColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
     }
