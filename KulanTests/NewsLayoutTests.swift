@@ -423,10 +423,13 @@ final class NewsLayoutTests: XCTestCase {
                        [CGSize(width: 323, height: 404)])
         // Unknown size: square.
         XCTAssertEqual(NewsGalleryMath.sizes([CGSize.zero], column: col), [CGSize(width: 323, height: 323)])
-        // Several: 270 tall, width clamped to 120 ... column.
+        // Several: equal 3:4 portrait tiles 200 x 267 whatever each one's shape (owner's album picture).
         XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 800, height: 600), CGSize(width: 100, height: 1000),
                                               CGSize(width: 4000, height: 1000)], column: col),
-                       [CGSize(width: 323, height: 270), CGSize(width: 120, height: 270), CGSize(width: 323, height: 270)])
+                       [CGSize(width: 200, height: 267), CGSize(width: 200, height: 267), CGSize(width: 200, height: 267)])
+        // A column narrower than 200: the tile takes the column, still 3:4.
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 800, height: 600), CGSize.zero], column: 150.5),
+                       [CGSize(width: 150, height: 200), CGSize(width: 150, height: 200)])
         XCTAssertEqual(NewsGalleryMath.sizes([], column: col), [])
     }
 
@@ -515,12 +518,12 @@ final class NewsLayoutTests: XCTestCase {
                                                expanded: false, pitch: 22,
                                                media: [CGSize(width: 800, height: 600), CGSize(width: 600, height: 800)],
                                                hasCard: false)
-        // 12 pt under the text, items 4 pt apart.
-        XCTAssertEqual(album.gallery, CGRect(x: 0, y: 59, width: 393, height: 270))
-        XCTAssertEqual(album.galleryItems, [CGRect(x: 0, y: 0, width: 317, height: 270),
-                                            CGRect(x: 321, y: 0, width: 202, height: 270)])
-        XCTAssertEqual(album.galleryContentWidth, 523)
-        XCTAssertEqual(album.height, 347)
+        // 12 pt under the text, equal 200 x 267 tiles 8 pt apart.
+        XCTAssertEqual(album.gallery, CGRect(x: 0, y: 59, width: 393, height: 267))
+        XCTAssertEqual(album.galleryItems, [CGRect(x: 0, y: 0, width: 200, height: 267),
+                                            CGRect(x: 208, y: 0, width: 200, height: 267)])
+        XCTAssertEqual(album.galleryContentWidth, 408)
+        XCTAssertEqual(album.height, 344)
     }
 
     /// The channel line's age: the compact age after a middle dot (no clock time).

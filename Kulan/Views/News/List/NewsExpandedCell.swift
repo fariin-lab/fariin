@@ -166,6 +166,9 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     override func prepareForReuse() {
         super.prepareForReuse()
         for i in items { i.reset() }
+        // An album row starts at its first tile again (a reused row never keeps another's scroll).
+        gallery.layer.removeAllAnimations()
+        gallery.setContentOffset(CGPoint(x: -gallery.contentInset.left, y: 0), animated: false)
         onShowMore = nil
         onLink = nil
         onMedia = nil

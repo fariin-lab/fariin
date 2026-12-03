@@ -138,12 +138,15 @@ enum NewsExpandedMetrics {
     static let galleryGap: CGFloat = 6
     /// Above the photos: 12 pt under whatever comes before them (the picture).
     static let mediaGap: CGFloat = 12
-    /// Several photos: one row 270 tall. One photo: the gallery's whole width, its own shape up to
-    /// 4:5 tall (`singleMaxRatio` = height / width).
-    static let galleryHeight: CGFloat = 270
+    /// One photo: the gallery's whole width, its own shape up to 4:5 tall (`singleMaxRatio` =
+    /// height / width). Several (owner's album picture 2026-12-03, measured on his 430 pt phone:
+    /// tiles 200 x 267, 8-9 pt apart, the second running off the right edge): equal 3:4 portrait
+    /// tiles 200 wide (never wider than the column), 8 pt apart, scrolling sideways.
     static let singleMaxRatio: CGFloat = 1.25
-    static let galleryMinWidth: CGFloat = 120
-    static let galleryItemGap: CGFloat = 4
+    static let albumTileWidth: CGFloat = 200
+    /// Album tile height / width (3:4 portrait).
+    static let albumTileRatio: CGFloat = 4.0 / 3.0
+    static let galleryItemGap: CGFloat = 8
     static let galleryCorner: CGFloat = 16   // owner 2026-12-03: softer, continuous (Apple) corners
     static let videoLabelInset: CGFloat = 8
     static let cardHeight: CGFloat = 56
@@ -274,12 +277,11 @@ struct NewsExpandedLayout: Equatable {
 
 /// Gallery item sizes (SPEC 8.3; one photo per the owner's "Full" picture 2026-12-03). One item: the
 /// whole gallery width (floored), height = round(width / ratio) up to round(width x 1.25), at least 1.
-/// Several: 270 tall, width = clamp(floor(270 x aspect), 120, column), 4 pt apart.
+/// Several (2+ photos or videos): equal 3:4 portrait tiles, width = min(200, floor(column)), height =
+/// round(width x 4/3), 8 pt apart; each fills its tile (aspect fill), whatever its own shape.
 enum NewsGalleryMath {
     static func sizes(_ media: [CGSize], column: CGFloat) -> [CGSize] {
         guard !media.isEmpty, column > 0 else { return [] }
-        let h = NewsExpandedMetrics.galleryHeight
-        let minW = NewsExpandedMetrics.galleryMinWidth
         func ratio(_ s: CGSize) -> CGFloat { s.width > 0 && s.height > 0 ? s.width / s.height : 1 }
         if media.count == 1 {
             let r = ratio(media[0])
@@ -287,9 +289,9 @@ enum NewsGalleryMath {
             let height = min((w * NewsExpandedMetrics.singleMaxRatio).rounded(), (w / r).rounded())
             return [CGSize(width: w, height: max(1, height))]
         }
-        return media.map { m in
-            CGSize(width: min(max((h * ratio(m)).rounded(.down), minW), column), height: h)
-        }
+        let w = min(NewsExpandedMetrics.albumTileWidth, column.rounded(.down))
+        let tile = CGSize(width: w, height: max(1, (w * NewsExpandedMetrics.albumTileRatio).rounded()))
+        return media.map { _ in tile }
     }
 }
 
