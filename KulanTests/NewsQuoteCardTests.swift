@@ -60,29 +60,20 @@ final class NewsQuoteCardTests: XCTestCase {
         XCTAssertEqual(p.size.height, 44)
     }
 
-    // Owner 2026-12-03: "B for everything". A quoted picture is a grey "Photo" line, never card C.
-    func testQuotedPictureIsBoxBWithPhotoLine() {
+    func testCardCPictureAtLeft() {
         let p = NewsQuoteParts.cardPlan(quote(text: "Rain.", image: "https://example.com/a.jpg"), width: 320)
-        XCTAssertNil(p.picture)
-        XCTAssertEqual(p.cornerRadius, 16)
-        XCTAssertEqual(p.avatar, CGRect(x: 12, y: 12, width: 20, height: 20))
-        XCTAssertEqual(p.body, CGRect(x: 12, y: 36, width: 296, height: 20))
-        XCTAssertEqual(p.photoNote, CGRect(x: 12, y: 56, width: 296, height: 20))
-        XCTAssertEqual(p.size, CGSize(width: 320, height: 88))
+        XCTAssertEqual(p.picture, CGRect(x: 10, y: 10, width: 72, height: 72))
+        XCTAssertEqual(p.size, CGSize(width: 320, height: 92))
+        XCTAssertEqual(p.cornerRadius, 14)
+        XCTAssertEqual(p.avatar, CGRect(x: 92, y: 10, width: 20, height: 20))
+        XCTAssertEqual(p.body, CGRect(x: 92, y: 34, width: 218, height: 20))
+        XCTAssertEqual(p.name.maxX, 310)
     }
 
-    func testQuotedPictureLongTextTakesTwoLinesThenPhoto() {
+    func testCardCLongTextGrowsPastThePicture() {
         let p = NewsQuoteParts.cardPlan(quote(text: long, image: "https://example.com/a.jpg"), width: 320)
-        XCTAssertEqual(p.body?.height, 40)
-        XCTAssertEqual(p.photoNote?.minY, 76)
-        XCTAssertEqual(p.size.height, 108)
-    }
-
-    func testQuotedPictureNoWordsIsHeaderAndPhoto() {
-        let p = NewsQuoteParts.cardPlan(quote(text: " ", image: "https://example.com/a.jpg"), width: 320)
-        XCTAssertNil(p.body)
-        XCTAssertEqual(p.photoNote, CGRect(x: 12, y: 36, width: 296, height: 20))
-        XCTAssertEqual(p.size.height, 68)
+        XCTAssertEqual(p.size.height, 104)
+        XCTAssertEqual(p.body?.height, 60)
     }
 
     func testHeightMatchesTheLines() {
@@ -91,9 +82,7 @@ final class NewsQuoteCardTests: XCTestCase {
                 for t in ["", "Rain.", long] {
                     let p = NewsQuoteParts.cardPlan(quote(text: t, image: img), width: w)
                     let lines = Int(((p.body?.height ?? 0) / NewsQuoteCardPlan.pitch).rounded())
-                        + (p.photoNote == nil ? 0 : 1)
-                    XCTAssertEqual(p.photoNote != nil, img != nil)
-                    XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: lines, picture: false))
+                    XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: lines, picture: img != nil))
                     XCTAssertEqual(p.size.width, w)
                 }
             }
