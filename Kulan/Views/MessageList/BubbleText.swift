@@ -270,23 +270,29 @@ enum BubbleText {
         return "\(n)"
     }
 
-    /// The views icon tinted, with `gap` points of clear space on its right (see meta()). Cached:
-    /// meta() runs for every channel bubble on every layout pass.
+    /// The views icon with `gap` points of clear space on its right (see meta()), tinted `color`.
+    /// The padded bitmap is cached UNTINTED (meta() runs for every channel bubble on every layout
+    /// pass) and the tint goes on top with `withTintColor`, as before: the received meta colour is
+    /// dynamic (secondaryLabel), and baking it into the bitmap would freeze light or dark.
     private static var viewsIconCache: [String: UIImage] = [:]
     private static let viewsIconLock = NSLock()
     private static func paddedViewsIcon(_ icon: UIImage, side: CGFloat, gap: CGFloat, color: UIColor) -> UIImage {
-        let key = "\(side)|\(gap)|\(color.hashValue)|\(color.description)"
+        let key = "\(side)|\(gap)"
         viewsIconLock.lock(); defer { viewsIconLock.unlock() }
-        if let hit = viewsIconCache[key] { return hit }
-        let fmt = UIGraphicsImageRendererFormat.preferred()
-        fmt.opaque = false
-        let img = UIGraphicsImageRenderer(size: CGSize(width: side + gap, height: side), format: fmt).image { _ in
-            icon.withTintColor(color, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        let base: UIImage
+        if let hit = viewsIconCache[key] {
+            base = hit
+        } else {
+            let fmt = UIGraphicsImageRendererFormat.preferred()
+            fmt.opaque = false
+            base = UIGraphicsImageRenderer(size: CGSize(width: side + gap, height: side), format: fmt).image { _ in
+                icon.withTintColor(.black, renderingMode: .alwaysOriginal)
+                    .draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+            if viewsIconCache.count > 8 { viewsIconCache.removeAll() }
+            viewsIconCache[key] = base
         }
-        if viewsIconCache.count > 32 { viewsIconCache.removeAll() }
-        viewsIconCache[key] = img
-        return img
+        return base.withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
     static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false) -> NSAttributedString {
