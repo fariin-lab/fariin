@@ -182,6 +182,19 @@ final class NewsPageTests: XCTestCase {
         XCTAssertNil(L.localMotion(old: [], new: ["a"]))
     }
 
+    func testHeadInsertionSlidesOnlyNewPostsAboveKeptRows() {
+        let L = NewsFeedListController.self
+        let posts: Set<String> = ["x", "y", "a", "b"]
+        XCTAssertEqual(L.headInsertion(old: ["a", "b"], new: ["x", "y", "a", "b"], posts: posts), ["x", "y"])
+        // The divider that comes with them slides in too.
+        XCTAssertEqual(L.headInsertion(old: ["a", "b"], new: ["x", "divider", "a", "b"], posts: posts), ["x", "divider"])
+        // Nothing new at the head, a whole new list, an empty list, a lone status row: no slide.
+        XCTAssertNil(L.headInsertion(old: ["a", "b"], new: ["a", "b", "x"], posts: posts))
+        XCTAssertNil(L.headInsertion(old: ["a", "b"], new: ["x", "y"], posts: posts))
+        XCTAssertNil(L.headInsertion(old: [], new: ["x", "a"], posts: posts))
+        XCTAssertNil(L.headInsertion(old: ["a"], new: ["status", "a"], posts: posts))
+    }
+
     func testCaughtUpHasTwoButtons() {
         XCTAssertEqual(NewsStatusMetrics.button(.caughtUp), "Open Added")
         XCTAssertEqual(NewsStatusMetrics.secondButton(.caughtUp), "Find channels")
