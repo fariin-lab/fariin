@@ -1231,7 +1231,10 @@ enum NewsListRow: Hashable {
 
     private func wireExpanded(_ c: NewsExpandedCell, post p: NewsPost) {
         let id = p.id
-        c.onShowMore = { [weak self] in self?.showMore(postId: id) }
+        c.onShowMore = { [weak self] in
+            NewsReadMetrics.shared.noteInput()
+            self?.showMore(postId: id)
+        }
         c.onLink = { [weak self] url in
             guard let self, !self.morphing, self.touchAllowed(p), let r = self.router else { return }
             r.openLink(url, p, self.surface)

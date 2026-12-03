@@ -388,6 +388,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // A finger on the gallery is input for the read metrics; an offset the code set is not.
+        if scrollView.isTracking || scrollView.isDecelerating { NewsReadMetrics.shared.noteInput() }
         onGalleryScroll?()
     }
 
