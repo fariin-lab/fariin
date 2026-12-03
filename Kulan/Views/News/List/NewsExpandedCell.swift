@@ -233,7 +233,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     /// `unread`: Added only, newer than where the reader stopped (spoken; the dot is Compact's).
     /// `quote` / `reply`: the quoted post's card and the reply box the controller measured (nil for none).
     func configure(post: NewsPost, shape: NewsExpandedLayout, text: NSAttributedString?, nowMs: Int64,
-                   unread: Bool, separatorFull: Bool, protected: Bool, quote: LinkPreviewPlan? = nil,
+                   unread: Bool, separatorFull: Bool, protected: Bool, quote: NewsQuoteCardPlan? = nil,
                    reply: NewsStripPlan? = nil) {
         let samePost = self.post?.id == post.id
         self.post = post
