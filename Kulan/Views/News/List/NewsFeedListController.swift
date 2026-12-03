@@ -83,12 +83,22 @@ enum NewsListRow: Hashable {
     private var prefetchedCount = -1
     /// Rows past the last visible one whose thumbnails are warmed while scrolling (SPEC 6.9).
     private static let prefetchRows = 8
-    private struct Measure { let display: String; let width: CGFloat; let hasThumb: Bool; let lines: Int }
+    private struct Measure {
+        let display: String; let width: CGFloat; let hasThumb: Bool; let lines: Int
+        /// The quoted post's box under the text (2026-12-03), measured for `quote`.
+        var quote: NewsQuote? = nil
+        var strip: NewsStripPlan? = nil
+        /// The chat's quote name size it was measured at (the chat's text size moves it).
+        var quoteFont: CGFloat = 0
+    }
     /// Compact text measurement by post id, valid for its text, width and thumbnail.
     private var measured: [String: Measure] = [:]
     private struct ExpandedMeasure {
         let post: NewsPost; let width: CGFloat; let open: Bool; let fontSize: CGFloat
         let shape: NewsExpandedLayout; let text: NSAttributedString?
+        /// The quoted post's card and the reply box (2026-12-03), nil for none.
+        var quote: LinkPreviewPlan? = nil
+        var reply: NewsStripPlan? = nil
     }
     /// Expanded measurement by post id, valid for its body, width, Show more state and text size.
     private var expandedMeasured: [String: ExpandedMeasure] = [:]
@@ -936,7 +946,8 @@ enum NewsListRow: Hashable {
                 let c = cv.dequeueReusableCell(withReuseIdentifier: NewsExpandedCell.reuse, for: ip) as! NewsExpandedCell
                 let m = expandedMeasure(p, width: cv.bounds.width)
                 c.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(), unread: unread,
-                            separatorFull: !followedByPost(ip.item, in: ids, rows), protected: protected)
+                            separatorFull: !followedByPost(ip.item, in: ids, rows), protected: protected,
+                            quote: m.quote, reply: m.reply)
                 wireExpanded(c, post: p)
                 c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: m.shape.isCut)
                 let plain = entranceAllowed(row.id)
@@ -947,7 +958,9 @@ enum NewsListRow: Hashable {
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsCompactCell.reuse, for: ip) as! NewsCompactCell
             let m = measure(p, width: cv.bounds.width)
             c.configure(post: p, lines: m.lines, display: m.display, nowMs: NewsClock.nowMs(), unread: unread,
-                        reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: protected)
+                        reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: protected,
+                        quote: m.strip)
+            c.onQuote = { [weak self] in self?.openQuote(p) }
             c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: false)
             let plain = entranceAllowed(row.id)
             wireTouch(c, id: row.id)
@@ -1127,9 +1140,16 @@ enum NewsListRow: Hashable {
     private func measure(_ p: NewsPost, width: CGFloat) -> Measure {
         let display = NewsCompactText.display(p)
         let hasThumb = !p.media.isEmpty
-        if let m = measured[p.id], m.display == display, m.width == width, m.hasThumb == hasThumb { return m }
-        let lines = NewsCompactText.lineCount(display, width: NewsRowMetrics.textWidth(width: width, hasThumb: hasThumb))
-        let m = Measure(display: display, width: width, hasThumb: hasThumb, lines: lines)
+        if let m = measured[p.id], m.display == display, m.width == width, m.hasThumb == hasThumb,
+           m.quote == p.quote, p.quote == nil || m.quoteFont == BubbleMetrics.quoteNameFont.pointSize { return m }
+        let col = NewsRowMetrics.textWidth(width: width, hasThumb: hasThumb)
+        let lines = NewsCompactText.lineCount(display, width: col)
+        var m = Measure(display: display, width: width, hasThumb: hasThumb, lines: lines)
+        if let q = p.quote {
+            m.quote = q
+            m.strip = NewsQuoteParts.quoteStrip(q, width: col)
+            m.quoteFont = BubbleMetrics.quoteNameFont.pointSize
+        }
         measured[p.id] = m
         return m
     }
@@ -1141,7 +1161,7 @@ enum NewsListRow: Hashable {
         case .post(let p, _):
             if mode == .expanded { return expandedMeasure(p, width: w).shape.height }
             let m = measure(p, width: w)
-            return NewsRowMetrics.compactHeight(lines: m.lines, hasThumb: m.hasThumb)
+            return NewsRowMetrics.compactHeight(lines: m.lines, hasThumb: m.hasThumb, quote: m.strip?.size.height ?? 0)
         case .divider:
             return NewsDividerMetrics.height
         case .status(let s):
@@ -1180,7 +1200,7 @@ enum NewsListRow: Hashable {
             let a = NewsExpandedText.body(body, links: p.links, font: font, pitch: pitch, color: .label)
             text = a
             lines = NewsExpandedText.lineCount(a, width: col, pitch: pitch)
-        } else if p.media.isEmpty, p.card == nil {
+        } else if p.media.isEmpty, p.card == nil, p.quote == nil {
             let s = NewsCompactText.flatten(p.summary)
             if !s.isEmpty {
                 summary = true
@@ -1191,15 +1211,22 @@ enum NewsListRow: Hashable {
             }
         }
         let media = p.media.prefix(10).map { CGSize(width: CGFloat($0.w), height: CGFloat($0.h)) }
+        // The quoted post's card and the reply box (2026-12-03), measured by the chat's own layout.
+        let quote = p.quote.map { NewsQuoteParts.cardPlan($0, width: col) }
+        let reply = p.replyText.map { NewsQuoteParts.replyStrip(author: p.channel.title, text: $0, width: col,
+                                                                cid: p.channel.cid) }
         let shape = NewsExpandedMetrics.layout(width: width, forwarded: !(p.forwardedFrom ?? "").isEmpty,
                                                textLines: lines, summary: summary, expanded: open, pitch: pitch,
-                                               media: Array(media), hasCard: p.card != nil)
-        return ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text)
+                                               media: Array(media), hasCard: p.card != nil,
+                                               reply: reply?.size.height ?? 0, quote: quote?.card.height ?? 0)
+        return ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text,
+                               quote: quote, reply: reply)
     }
 
     private static func sameBody(_ a: NewsPost, _ b: NewsPost) -> Bool {
         a.text == b.text && a.links == b.links && a.media == b.media && a.card == b.card
             && a.forwardedFrom == b.forwardedFrom && a.summary == b.summary
+            && a.quote == b.quote && a.replyText == b.replyText && a.channel.title == b.channel.title
     }
 
     private func wireExpanded(_ c: NewsExpandedCell, post p: NewsPost) {
@@ -1214,6 +1241,8 @@ enum NewsListRow: Hashable {
             self.openMedia(p, index: i, from: v)
         }
         c.onCard = { [weak self, weak c] in self?.cardTapped(p, from: c) }
+        c.onQuote = { [weak self] in self?.openQuote(p) }
+        c.onForward = p.forwardRef == nil ? nil : { [weak self] in self?.openForwardSource(p) }
         c.onRowTap = { [weak self] in self?.openPost(p) }
         c.onGalleryScroll = { [weak self] in self?.updateFloatingAvatars() }
     }
@@ -1227,6 +1256,21 @@ enum NewsListRow: Hashable {
         } else {
             openPost(p)
         }
+    }
+
+    /// The quoted post's card (2026-12-03): opens the quoted post where a post opens.
+    private func openQuote(_ p: NewsPost) {
+        guard !morphing, shutterTarget == nil, touchAllowed(p), let q = p.quote, let router else { return }
+        let target = NewsQuoteParts.target(cid: q.cid, mid: q.mid, title: q.title, photo: q.photo, verified: q.verified)
+        NewsOpenRouter.openPost(target, surface: surface, push: router.push)
+    }
+
+    /// "Forwarded from X" (2026-12-03): opens the post it was forwarded from, when the row knows it.
+    private func openForwardSource(_ p: NewsPost) {
+        guard !morphing, shutterTarget == nil, touchAllowed(p), let f = p.forwardRef, let router else { return }
+        let target = NewsQuoteParts.target(cid: f.cid, mid: f.mid, title: p.forwardedFrom ?? "Channel", photo: nil,
+                                           verified: false)
+        NewsOpenRouter.openPost(target, surface: surface, push: router.push)
     }
 
     /// `action`: `open_channel` when the person asked for the channel itself (VoiceOver's "Open
@@ -1502,7 +1546,8 @@ enum NewsListRow: Hashable {
         let h = max(1, m.shape.height)
         let card = NewsExpandedCell(frame: CGRect(x: 0, y: 0, width: width, height: h))
         card.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(), unread: false,
-                       separatorFull: true, protected: NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots)
+                       separatorFull: true, protected: NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots,
+                       quote: m.quote, reply: m.reply)
         card.separatorView.isHidden = true
         card.isUserInteractionEnabled = false
         card.isAccessibilityElement = false
@@ -1969,13 +2014,14 @@ enum NewsListRow: Hashable {
             let c = NewsExpandedCell(frame: .zero)
             let m = expandedMeasure(p, width: width)
             c.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(), unread: unread,
-                        separatorFull: !followedByPost(item, in: ids, rows), protected: false)
+                        separatorFull: !followedByPost(item, in: ids, rows), protected: false,
+                        quote: m.quote, reply: m.reply)
             return c
         }
         let c = NewsCompactCell(frame: .zero)
         let m = measure(p, width: width)
         c.configure(post: p, lines: m.lines, display: m.display, nowMs: NewsClock.nowMs(), unread: unread,
-                    reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: false)
+                    reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: false, quote: m.strip)
         return c
     }
 

@@ -22,6 +22,12 @@ final class NewsCompactCell: UICollectionViewCell {
     private let thumbView = UIImageView()
     private let videoLabel = UILabel()
     private let separator = UIView()
+    /// The quoted post's box under the text (2026-12-03), hidden for any other post.
+    private let quoteView = NewsQuoteStripView()
+    private var quoteHeight: CGFloat = 0
+    private var quoteSpoken = ""
+    /// The quote box was tapped (the list opens the quoted post).
+    var onQuote: (() -> Void)?
 
     private(set) var post: NewsPost?
     /// Stage 3/4: the For you swipe, made once per cell by the list and kept for the cell's life. It
@@ -99,6 +105,10 @@ final class NewsCompactCell: UICollectionViewCell {
 
         root.addSubview(viewsLine)
 
+        quoteView.isHidden = true
+        quoteView.onTap = { [weak self] in self?.onQuote?() }
+        root.addSubview(quoteView)
+
         unreadDot.backgroundColor = .fariinAction
         unreadDot.layer.cornerRadius = NewsRowMetrics.unreadDot / 2
         unreadDot.isUserInteractionEnabled = false
@@ -122,6 +132,7 @@ final class NewsCompactCell: UICollectionViewCell {
         highlight.layer.removeAllAnimations()
         highlight.alpha = 0
         post = nil
+        onQuote = nil
         accessibilityCustomActions = nil
         swipe?.reset()
         root.layer.removeAllAnimations()
@@ -158,8 +169,9 @@ final class NewsCompactCell: UICollectionViewCell {
     /// `lines` and `display` come from the controller's measurement (the same strings it measured).
     /// `unread`: Added only, the post is newer than where the reader stopped. `reaction`: the top
     /// reaction for the views line. `protected`: the channel has No Screenshots on.
+    /// `quote`: the quoted post's box the controller measured (nil for none).
     func configure(post: NewsPost, lines: Int, display: String, nowMs: Int64, unread: Bool,
-                   reaction: (emoji: String, count: Int)?, protected: Bool) {
+                   reaction: (emoji: String, count: Int)?, protected: Bool, quote: NewsStripPlan? = nil) {
         let samePost = self.post?.id == post.id
         let oldPost = self.post
         self.post = post
@@ -193,6 +205,17 @@ final class NewsCompactCell: UICollectionViewCell {
         // Set after the text so the third line truncates (the measured string wraps by words).
         bodyLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.numberOfLines = NewsRowMetrics.maxLines
+
+        if let quote {
+            quoteView.configure(quote)
+            quoteView.isHidden = false
+            quoteHeight = quote.size.height
+            quoteSpoken = post.quote.map(NewsQuoteParts.spoken) ?? ""
+        } else {
+            quoteView.isHidden = true
+            quoteHeight = 0
+            quoteSpoken = ""
+        }
 
         let thumb = post.media.first
         thumbView.isHidden = thumb == nil
@@ -261,6 +284,7 @@ final class NewsCompactCell: UICollectionViewCell {
         guard let post else { return }
         accessibilityLabel = "\(post.channel.title), \(ageText)"
         var value = display
+        if !quoteSpoken.isEmpty { value += ", " + quoteSpoken }
         if post.totalMedia > 1 { value += ", \(post.totalMedia) photos" }
         value += ", " + viewsSpoken
         if unread { value += ", unread" }
@@ -285,7 +309,10 @@ final class NewsCompactCell: UICollectionViewCell {
         if let b = h.verified { badgeView.frame = b }
         ageLabel.frame = h.age
         bodyLabel.frame = NewsRowMetrics.textFrame(width: w, hasThumb: hasThumb, lines: lines)
-        viewsLine.frame = NewsRowMetrics.viewsFrame(width: w, hasThumb: hasThumb, lines: lines)
+        viewsLine.frame = NewsRowMetrics.viewsFrame(width: w, hasThumb: hasThumb, lines: lines, quote: quoteHeight)
+        if !quoteView.isHidden {
+            quoteView.frame = NewsRowMetrics.quoteFrame(width: w, hasThumb: hasThumb, lines: lines, quote: quoteHeight)
+        }
         unreadDot.frame = NewsRowMetrics.unreadDotFrame()
         if hasThumb {
             let t = NewsRowMetrics.thumbFrame(width: w)

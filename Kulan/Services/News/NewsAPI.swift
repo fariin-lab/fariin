@@ -208,7 +208,21 @@ enum NewsWire {
                             forwardedFrom: string(d["fw"]), views: max(0, int(d["views"]) ?? 0),
                             edited: NewsPostFilter.flag(d["edited"]), rec: rec)
         if let n = int(d["mediaCount"]), n > media.count { out.mediaCount = min(n, 100) }
+        // Quote, forward source and reply (2026-12-03). All optional: older rows carry none.
+        out.quote = quote(d["q"])
+        if out.forwardedFrom != nil, let fc = string(d["fwc"]), let fm = string(d["fwm"]) {
+            out.forwardRef = NewsPostRef(cid: fc, mid: fm)
+        }
+        if let rp = d["rp"] as? [String: Any] { out.replyText = NewsReplyText.clean(string(rp["x"])) }
         return out
+    }
+
+    /// `q`: `{cid, mid, t, u?, ph?, x?, img?, v?}`, the quoted post. nil when it lacks its ids.
+    static func quote(_ v: Any?) -> NewsQuote? {
+        guard let q = v as? [String: Any], let cid = string(q["cid"]), let mid = string(q["mid"]) else { return nil }
+        return NewsQuote(cid: cid, mid: mid, title: string(q["t"]) ?? "", username: string(q["u"]),
+                         photo: string(q["ph"]), text: q["x"] as? String ?? "", image: string(q["img"]),
+                         verified: NewsPostFilter.flag(q["v"]))
     }
 
     /// `card`: `{k: "poll", q}` | `{k: "file", name, size?}` | `{k: "voice", d}` | `{k: "article", title, cover?}`

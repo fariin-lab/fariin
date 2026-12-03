@@ -150,9 +150,12 @@ enum NewsExpandedMetrics {
     static func pitch(for font: UIFont) -> CGFloat { (font.pointSize * 22 / 17).rounded() }
 
     /// Every part's frame in row coordinates. `textLines` is the full text's line count (0 = no text
-    /// block); `summary` draws one 20 pt summary line instead of the text.
+    /// block); `summary` draws one 20 pt summary line instead of the text. `reply` / `quote`: the
+    /// heights of the reply box above the text and the quoted post's card under it (2026-12-03),
+    /// 0 for none.
     static func layout(width: CGFloat, forwarded: Bool, textLines: Int, summary: Bool, expanded: Bool,
-                       pitch: CGFloat, media: [CGSize], hasCard: Bool) -> NewsExpandedLayout {
+                       pitch: CGFloat, media: [CGSize], hasCard: Bool, reply: CGFloat = 0,
+                       quote: CGFloat = 0) -> NewsExpandedLayout {
         var l = NewsExpandedLayout()
         let col = columnWidth(width)
         l.channelLine = CGRect(x: column, y: channelLineY, width: col, height: channelLineHeight)
@@ -163,7 +166,13 @@ enum NewsExpandedMetrics {
             y += forwardShift
         }
         var above = false
+        if reply > 0 {
+            l.reply = CGRect(x: column, y: y, width: col, height: reply)
+            y += reply
+            above = true
+        }
         if textLines > 0 {
+            if above { y += galleryGap }
             if summary {
                 l.isSummary = true
                 l.textLines = 1
@@ -181,6 +190,12 @@ enum NewsExpandedMetrics {
                     y += showMoreGap + pitch
                 }
             }
+            above = true
+        }
+        if quote > 0 {
+            if above { y += galleryGap }
+            l.quote = CGRect(x: column, y: y, width: col, height: quote)
+            y += quote
             above = true
         }
         if !media.isEmpty {
@@ -226,6 +241,9 @@ struct NewsExpandedLayout: Equatable {
     var galleryItems: [CGRect] = []
     var galleryContentWidth: CGFloat = 0
     var card: CGRect?
+    /// The reply box above the text and the quoted post's card under it (2026-12-03).
+    var reply: CGRect?
+    var quote: CGRect?
 }
 
 /// Gallery item sizes (SPEC 8.3). One item: width = min(column, floor(270 x ratio)), at least

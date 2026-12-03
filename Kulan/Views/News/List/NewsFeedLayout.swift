@@ -42,17 +42,28 @@ enum NewsRowMetrics {
 
     /// The views line adds 22 (4 gap + 18 line): 1 line 80, 2 lines 100, 3 lines 120; with a
     /// thumbnail at least 98 (stage 1 was 58 / 78 / 98 without the views line).
-    static func compactHeight(lines: Int, hasThumb: Bool) -> CGFloat {
+    /// `quote`: the quote box's height under the text (2026-12-03), 0 for none; it adds
+    /// `quoteGap` + its height.
+    static func compactHeight(lines: Int, hasThumb: Bool, quote: CGFloat = 0) -> CGFloat {
         let n = max(1, min(maxLines, lines))
-        let h = textTop + CGFloat(n) * linePitch + viewsGap + viewsHeight + bottomInset
+        let h = textTop + CGFloat(n) * linePitch + quoteRoom(quote) + viewsGap + viewsHeight + bottomInset
         return hasThumb ? max(h, topInset + thumb + topInset) : h
     }
 
-    /// The views line under `lines` lines of text, as wide as the text column.
-    static func viewsFrame(width: CGFloat, hasThumb: Bool, lines: Int) -> CGRect {
+    /// The views line under `lines` lines of text (and the quote box, if any), as wide as the text column.
+    static func viewsFrame(width: CGFloat, hasThumb: Bool, lines: Int, quote: CGFloat = 0) -> CGRect {
         let n = max(1, min(maxLines, lines))
-        return CGRect(x: side, y: textTop + CGFloat(n) * linePitch + viewsGap,
+        return CGRect(x: side, y: textTop + CGFloat(n) * linePitch + quoteRoom(quote) + viewsGap,
                       width: textWidth(width: width, hasThumb: hasThumb), height: viewsHeight)
+    }
+
+    /// A quoted post's box (2026-12-03): 6 pt under the text, as wide as the text column.
+    static let quoteGap: CGFloat = 6
+    static func quoteRoom(_ quote: CGFloat) -> CGFloat { quote > 0 ? quoteGap + quote : 0 }
+    static func quoteFrame(width: CGFloat, hasThumb: Bool, lines: Int, quote: CGFloat) -> CGRect {
+        let n = max(1, min(maxLines, lines))
+        return CGRect(x: side, y: textTop + CGFloat(n) * linePitch + quoteGap,
+                      width: textWidth(width: width, hasThumb: hasThumb), height: quote)
     }
 
     /// The per-row unread dot (Added, stage 2): 6 pt, accent, left of the avatar, centred on the header line.
