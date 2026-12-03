@@ -376,6 +376,27 @@ final class NewsCardView: UIView {
         return img
     }
 
+    /// The channel's face drawn for `side` points, if it is in memory now: the photo at that size,
+    /// or the placeholder at that size when the channel has no photo. nil: the photo is not loaded yet.
+    static func cachedFace(_ ch: NewsChannelRef, side: CGFloat) -> UIImage? {
+        switch photo(ch) {
+        case nil: return AvatarPalette.channelPlaceholder(size: side)
+        case .ref(let ref)?: return NewsMediaLoader.shared.cached(ref: ref, size: CGSize(width: side, height: side))
+        case .url(let url)?: return ProfilePhotoLoader.shared.cachedAvatar(url)
+        }
+    }
+
+    /// The channel's photo drawn for `side` points, from memory, disk or network (nil: none).
+    static func loadFace(_ ch: NewsChannelRef, side: CGFloat) async -> UIImage? {
+        switch photo(ch) {
+        case nil: return AvatarPalette.channelPlaceholder(size: side)
+        case .ref(let ref)?:
+            return await NewsMediaLoader.shared.avatar(ref: ref, size: CGSize(width: side, height: side),
+                                                       cid: ch.cid, direct: ch.photoUrl)
+        case .url(let url)?: return await ProfilePhotoLoader.shared.avatar(url)
+        }
+    }
+
     /// Puts the channel's face in `v`: a photo already in memory at once, else the placeholder and
     /// the photo over it when it lands, if `still()` says the view still shows this channel. The
     /// returned task is the load (nil when nothing loads); the caller cancels it on reuse.

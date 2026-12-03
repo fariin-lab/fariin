@@ -2368,8 +2368,20 @@ enum NewsListRow: Hashable {
                 if let o = pieces[.avatar], let img = old.avatarImage, let head = runHead(of: t.item),
                    let to = floatingFrame(head: head) {
                     let first = usedHeads.insert(head).inserted
-                    f.fly(img, from: o.frame, to: to, fill: true, alpha: (from: 1, to: first ? 1 : 0),
-                          corner: (from: o.frame.width * 0.3, to: mx.avatar * 0.3))   // ~ the channel squircle
+                    // The Compact face is drawn for 16 pt: grown to 44 pt it is blurry for the whole
+                    // pass (owner video, build 1304). Fly the Full-size face; when it is not in memory
+                    // yet, the small one flies and the sharp one takes its place as it lands.
+                    let big = NewsChannelFace.cachedFace(p.channel, side: mx.avatar)
+                    let box = f.fly(big ?? img, from: o.frame, to: to, fill: true, alpha: (from: 1, to: first ? 1 : 0),
+                                    corner: (from: o.frame.width * 0.3, to: mx.avatar * 0.3))   // ~ the channel squircle
+                    if big == nil, let flyer = box?.subviews.first as? UIImageView {
+                        let ch = p.channel, side = mx.avatar
+                        Task { @MainActor [weak flyer] in
+                            let sharp = await NewsChannelFace.loadFace(ch, side: side)
+                            guard let flyer, flyer.window != nil, let sharp else { return }
+                            flyer.image = sharp
+                        }
+                    }
                     if first { flightAvatars[head] = CGPoint(x: to.midX, y: to.midY) }
                     pieces[.avatar] = nil
                 }
