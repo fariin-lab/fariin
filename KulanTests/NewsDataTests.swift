@@ -172,6 +172,25 @@ final class NewsDataTests: XCTestCase {
         XCTAssertNil(NewsPostBuilder.build(cid: "c!1", mid: "m1", data: doc, channel: ref("c1"), nowMs: 1))
     }
 
+    /// 2026-12-03 (design 3): a channel forward keeps the photo its message copied at forward
+    /// time; a person's forward, or an unusable photo, keeps none.
+    func testForwardPhotoFromMessage() {
+        func built(_ fwd: [String: Any]) -> NewsPost? {
+            let doc: [String: Any] = ["type": "text", "text": "x", "createdAt": 1_764_600_000_000 as NSNumber,
+                                      "forwarded": true, "fwd": fwd]
+            return NewsPostBuilder.build(cid: "c1", mid: "m1", data: doc, channel: ref("c1"), nowMs: 1_764_700_000_000)
+        }
+        let ch: [String: Any] = ["cid": "c9", "mid": "m9", "t": "Weather Now", "ch": true, "pub": true]
+        XCTAssertEqual(built(ch.merging(["p": "https://x/w.jpg"]) { _, n in n })?.forwardPhoto, "https://x/w.jpg")
+        XCTAssertEqual(built(ch.merging(["p": "r2:chat/c9/face.jpg"]) { _, n in n })?.forwardPhoto, "r2:chat/c9/face.jpg")
+        XCTAssertNil(built(ch.merging(["p": "file:///etc/x"]) { _, n in n })?.forwardPhoto)
+        XCTAssertNil(built(ch)?.forwardPhoto)
+        let person = built(["cid": "c9", "mid": "m9", "t": "Ali", "p": "https://x/a.jpg"])
+        XCTAssertEqual(person?.forwardedFrom, "Ali")
+        XCTAssertNil(person?.forwardRef)
+        XCTAssertNil(person?.forwardPhoto)
+    }
+
     func testChannelHeadFromPostPreview() {
         let data: [String: Any] = [
             "title": "Weather", "avatarUrl": "r2:chat/c1/p.jpg", "verified": true,

@@ -551,6 +551,7 @@ struct NewsToast: Identifiable, Equatable {
         // is checked per reader and carries the seal).
         full.quote = post.quote ?? full.quote
         full.forwardRef = post.forwardRef ?? full.forwardRef
+        full.forwardPhoto = post.forwardPhoto ?? full.forwardPhoto
         full.replyText = post.replyText ?? full.replyText
         if fullCache.count >= 200 { fullCache.removeAll() }
         fullCache[post.pk] = full
