@@ -803,7 +803,7 @@ extension ArticleEditorController {
             let session = self.session
             let force = forceNextUpdate
             let silent = model.silent
-            task = Task { @MainActor () throws -> Int in
+            task = Task { @MainActor () async throws -> Int in
                 if isEdit { return try await session.submitUpdate(force: force) }
                 return try await session.publish(silent: silent)
             }
