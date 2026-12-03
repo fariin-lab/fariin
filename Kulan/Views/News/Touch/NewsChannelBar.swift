@@ -232,6 +232,9 @@ struct NewsChannelBar: View {
             Self.say(on ? "Notifications off" : "Notifications on")
             return
         }
+        // Follow answered but my entry has not arrived yet (the bar already reads Mute): nothing to
+        // write. The chat path would put my mute on the channel's own document, which is not mine.
+        guard member else { Self.say("One moment, try again."); return }
         // The toast after the write says yes, not before.
         Task { @MainActor in
             if await ChatService.setMute(id, until: until) { Self.say(on ? "Notifications off" : "Notifications on") }
