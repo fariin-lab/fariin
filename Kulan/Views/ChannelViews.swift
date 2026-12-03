@@ -2,15 +2,21 @@ import SwiftUI
 
 /// Where the composer goes for someone who is not an admin of a channel (2026-10-28). Not following:
 /// Follow. Following: Mute / Unmute in the same place (owner 2026-10-31, the reference app's way).
+/// ⛔ THREE BUTTONS (owner 2026-12-03, `ChannelViewerBar`): left round "add chat" (Follow; once
+/// followed, the chat's Archive / Remove from Chats), this capsule in the centre, round Search right.
 struct ChannelFollowerBar: View {
     let conv: Conversation
+    /// The right round button: the chat's search (`ThreadView.activateSearch`).
+    var onSearch: (() -> Void)? = nil
     @State private var follows = ChannelFollows.shared
+    @State private var undo = LeaveGroupUndo.shared
     /// The tap's answer shown at once, before the server's (the reference app's join: the bar is the
     /// joined bar from the tap; a refusal springs it back).
     @State private var optimistic = false
     @State private var problem: String?
 
-    private var following: Bool { follows.follows(conv.id) }
+    /// A "Remove from Chats" waiting its 5 s (or on its way) reads as not following: Follow takes it back.
+    private var following: Bool { follows.follows(conv.id) && !undo.newsUnfollowing.contains(conv.id) }
     /// Drawn as followed: the server says so, or my tap is on its way.
     private var joined: Bool { following || optimistic }
 
@@ -42,7 +48,7 @@ struct ChannelFollowerBar: View {
             let me = AuthService.shared.uid ?? ""
             NewsChannelBar(cid: conv.id, title: conv.title, canAddToNews: conv.isPublic,
                            banned: !me.isEmpty && conv.bannedUids.contains(me),
-                           member: !me.isEmpty && conv.users.contains(me))
+                           member: !me.isEmpty && conv.users.contains(me), onSearch: onSearch)
         } else {
             todayBody
         }
@@ -83,6 +89,43 @@ struct ChannelFollowerBar: View {
     /// tap it settles into a light glass Mute. A tap mutes or unmutes; press and hold for the timed
     /// choices, the same ones the channel's page offers (`GroupInfoView.muteMenuItems`).
     private var followMorph: some View {
+        HStack(spacing: ChannelViewerBar.spacing) {
+            leftButton
+            followCapsule
+            ChannelBarSearchButton(action: onSearch)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    /// The left round button: Follow ("add chat") until followed, then the chat's own choices.
+    @ViewBuilder private var leftButton: some View {
+        if following {
+            Menu {
+                Button(archived ? "Unarchive" : "Archive") { setArchived(!archived) }
+                // The News bar's Remove from Chats: 5 s Undo, the page stays and shows Follow.
+                Button("Remove from Chats", role: .destructive) {
+                    undo.start(cid: conv.id, title: conv.title, kind: .newsUnfollow)
+                }
+            } label: {
+                ChannelViewerBar.round(asset: ChannelViewerBar.chatIcon)
+            }
+            .accessibilityLabel("Chat options")
+        } else {
+            Button { follow() } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
+                .buttonStyle(.plain)
+                .disabled(joined)
+                .accessibilityLabel("Add to Chats")
+        }
+    }
+
+    private var archived: Bool { follows.allIncludingNews[conv.id]?.archived ?? false }
+
+    private func setArchived(_ on: Bool) {
+        let id = conv.id
+        Task { _ = await ChatService.setArchived(id, on) }
+    }
+
+    private var followCapsule: some View {
         Group {
             if joined {
                 Menu {
@@ -112,7 +155,6 @@ struct ChannelFollowerBar: View {
                     .accessibilityLabel("Follow")
             }
         }
-        .padding(.horizontal, 16)
     }
 
     private var muted: Bool { follows.entry(conv.id)?.isMuted ?? false }
@@ -166,6 +208,10 @@ struct ChannelFollowerBar: View {
     static let requestSent = "Request sent. An admin will review it."
 
     private func follow() {
+        // "Remove from Chats" still inside its 5 s: Follow takes it back.
+        if undo.newsUnfollowWaiting(conv.id) { undo.undo(); return }
+        // Its unfollow is already on the way: wait for it.
+        guard !undo.newsUnfollowing.contains(conv.id) else { return }
         guard !joined else { return }
         guard NetworkState.shared.isOnline else { problem = "No internet connection. Try again."; return }
         problem = nil

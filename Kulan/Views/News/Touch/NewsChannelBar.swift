@@ -3,15 +3,19 @@ import UIKit
 
 /// THE CHANNEL PAGE'S NEWS BAR (newsfeed SPEC 8.8, owner-only). Drawn in place of today's bar by
 /// `ChannelFollowerBar` (a followed page) and by `PublicJoinBar` (a channel's guest page, the main road
-/// in from For you and search) when `takesOver` says so; with News off both draw exactly today's bar.
-///   • Not following a public channel: "+ Add to News" (`followChannel` news: never a demote). The guest page stays the
-///     guest page: a News-only follow is not a chat.
-///   • News-only: "Added to News ›" -> Add to Chats (`ChannelService.follow`, lands muted with no unread
-///     backlog) / Remove from News.
-///   • Following (or a member): "Added to Chats ›" -> Mute for… / Unmute, Archive / Unarchive, and for
-///     followers Move to News (demote) / Remove from Chats (`LeaveGroupUndo`, 5 s Undo, page stays).
-///     While that removal waits, the bar says "+ Add to News": a tap takes the removal back and demotes.
-/// State: `NewsBarState` (pure). No haptic on a change (owner 2026-10-31).
+/// in from For you and search) when `takesOver` says so; with News off both draw today's bar.
+/// ⛔ THREE BUTTONS (owner 2026-12-03, `ChannelViewerBar`): left round "add chat", centre capsule,
+/// right round Search.
+///   • Not following: centre "Follow" (owner 2026-12-03: "I'm not following the channel yet, so why
+///     are you showing me Add to News?"), a normal follow into Chats; left the same.
+///   • News-only: centre Mute / Unmute; left Add to Chats (`ChannelService.follow`, lands muted with
+///     no unread backlog), held: Add to Chats / Remove from News.
+///   • Following (or a member): centre Mute / Unmute (tap; hold for the timed choices); left the
+///     chat's menu: Archive / Unarchive, and for followers Move to News (demote) / Remove from Chats
+///     (`LeaveGroupUndo`, 5 s Undo, page stays). While that removal waits the centre says "Follow"
+///     and the left is "add chat" again: either tap takes the removal back.
+/// State: `NewsBarState` (pure; its `.addToNews` label is drawn as "Follow"). No haptic on a change
+/// (owner 2026-10-31).
 struct NewsChannelBar: View {
     let cid: String
     let title: String
@@ -21,6 +25,8 @@ struct NewsChannelBar: View {
     let member: Bool
     /// The guest page: Add to Chats turns it into the follower's chat (the Follow button's hand-over).
     var onJoinedChats: (() -> Void)? = nil
+    /// The right round button: the chat's search. Nil = drawn faded (posts not readable here).
+    var onSearch: (() -> Void)? = nil
 
     @State private var follows = ChannelFollows.shared
     @State private var undo = LeaveGroupUndo.shared
@@ -58,11 +64,14 @@ struct NewsChannelBar: View {
     var body: some View {
         let f = facts
         let label = state.label(f)
-        VStack(spacing: 8) {
-            NewsChannelIsland(text: label.text, filled: label.filled, pressed: pressed, settle: settle)
+        HStack(spacing: ChannelViewerBar.spacing) {
+            leftButton(label, f)
+            NewsChannelIsland(text: centreText(label, f), filled: label.filled, pressed: pressed, settle: settle)
                 .overlay { control(label, f) }
-                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+            ChannelBarSearchButton(action: onSearch)
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .systemBarChrome()
         .onChange(of: f) { _, next in state.observe(next, now: Date()) }
@@ -86,34 +95,64 @@ struct NewsChannelBar: View {
         Capsule().fill(Color.white.opacity(0.001)).contentShape(Capsule())
     }
 
+    /// The centre's words: "Follow" while not following (never "+ Add to News", owner 2026-12-03),
+    /// then the mute state, as the official channel's capsule.
+    private func centreText(_ label: NewsBarLabel, _ f: NewsBarFacts) -> String {
+        switch label {
+        case .addToNews: return "Follow"
+        case .addedToNews, .addedToChats: return f.muted ? "Unmute" : "Mute"
+        case .legacy: return ""
+        }
+    }
+
     @ViewBuilder private func control(_ label: NewsBarLabel, _ f: NewsBarFacts) -> some View {
         switch label {
         case .addToNews:
-            Button { addToNews(f) } label: { hitArea }
+            Button { follow(f) } label: { hitArea }
                 .buttonStyle(NewsIslandPressStyle { pressed = $0 })
-                .accessibilityLabel("Add to News")
-        case .addedToNews:
-            Menu {
-                Button("Add to Chats") { addToChats() }
-                Button("Remove from News", role: .destructive) { removeFromNews() }
-            } label: { hitArea }
+                .disabled(state.isBusy)
+                .accessibilityLabel("Follow")
+        case .addedToNews, .addedToChats:
+            // A tap mutes or unmutes; press and hold for the timed choices (`ChannelFollowerBar`'s).
+            Menu { muteMenu(f) } label: { hitArea } primaryAction: {
+                mute(f.muted ? 0 : ChatService.muteUntil(nil))
+            }
             // The menu opens out of the island: it presses like the button (17.5 / 17.6) and the
             // island settles first (17.11).
             .menuStyle(.button)
             .buttonStyle(NewsIslandPressStyle { menuPress($0) })
             // While a request runs taps do nothing: say so (VoiceOver reads them dimmed).
             .disabled(state.isBusy)
-            .accessibilityLabel("Added to News")
-            .accessibilityHint("Shows choices for this channel")
-        case .addedToChats:
-            Menu { chatsMenu(f) } label: { hitArea }
-                .menuStyle(.button)
-                .buttonStyle(NewsIslandPressStyle { menuPress($0) })
-                .disabled(state.isBusy)
-                .accessibilityLabel("Added to Chats")
-                .accessibilityHint("Shows choices for this channel")
+            .accessibilityLabel(f.muted ? "Unmute channel" : "Mute channel")
         case .legacy:
             EmptyView()
+        }
+    }
+
+    /// The left round button: "add chat" until the channel is in Chats, then the chat's choices.
+    @ViewBuilder private func leftButton(_ label: NewsBarLabel, _ f: NewsBarFacts) -> some View {
+        switch label {
+        case .addToNews, .legacy:
+            Button { follow(f) } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
+                .buttonStyle(.plain)
+                .disabled(state.isBusy)
+                .accessibilityLabel("Add to Chats")
+        case .addedToNews:
+            Menu {
+                Button("Add to Chats") { addToChats() }
+                Button("Remove from News", role: .destructive) { removeFromNews() }
+            } label: {
+                ChannelViewerBar.round(asset: ChannelViewerBar.addIcon)
+            } primaryAction: {
+                addToChats()
+            }
+            .disabled(state.isBusy)
+            .accessibilityLabel("Add to Chats")
+            .accessibilityHint("Press and hold for more choices")
+        case .addedToChats:
+            Menu { chatsMenu(f) } label: { ChannelViewerBar.round(asset: ChannelViewerBar.chatIcon) }
+                .disabled(state.isBusy)
+                .accessibilityLabel("Chat options")
         }
     }
 
@@ -124,7 +163,7 @@ struct NewsChannelBar: View {
         if down { settle &+= 1 }
     }
 
-    @ViewBuilder private func chatsMenu(_ f: NewsBarFacts) -> some View {
+    @ViewBuilder private func muteMenu(_ f: NewsBarFacts) -> some View {
         if f.muted {
             Button("Unmute") { mute(0) }
         } else {
@@ -137,6 +176,9 @@ struct NewsChannelBar: View {
             }
             Button("Mute Forever") { mute(ChatService.muteUntil(nil)) }
         }
+    }
+
+    @ViewBuilder private func chatsMenu(_ f: NewsBarFacts) -> some View {
         Button(f.archived ? "Unarchive" : "Archive") { archive(!f.archived) }
         if f.follow == .chats {
             Button("Move to News") { moveToNews() }
@@ -146,22 +188,14 @@ struct NewsChannelBar: View {
 
     // MARK: Actions
 
-    private func addToNews(_ f: NewsBarFacts) {
+    /// Follow (centre) and "add chat" (left) while not following: a normal follow into Chats.
+    private func follow(_ f: NewsBarFacts) {
         pressed = false
-        // "Remove from Chats" still inside its 5 s: take it back and move the channel to News instead.
-        if undo.newsUnfollowWaiting(cid) {
-            undo.undo()
-            run(.demote, done: "Moved to News") { _ = try await NewsChannelNews.shared.setNews(cid: cid, on: true) }
-            return
-        }
-        // Its unfollow is already on the way: wait for it (the bar stays "+ Add to News").
+        // "Remove from Chats" still inside its 5 s: take it back, the channel stays in Chats.
+        if undo.newsUnfollowWaiting(cid) { undo.undo(); return }
+        // Its unfollow is already on the way: wait for it (the bar stays "Follow").
         guard !f.removingFromChats else { return }
-        // `followChannel` news, never `setChannelNews`: with the listener behind (a Follow whose entry
-        // has not come yet) the bar reads "not following", and a demote there would be wrong. The
-        // server says "already" and nothing changes; the listener's truth is drawn again.
-        run(.addNews, done: "Added to News") {
-            guard try await NewsChannelNews.shared.addToNews(cid: cid) != nil else { throw NewsBarAlready() }
-        }
+        addToChats()
     }
 
     private func moveToNews() {
@@ -189,6 +223,15 @@ struct NewsChannelBar: View {
     private func mute(_ until: Double) {
         let on = until > Date().timeIntervalSince1970 * 1000
         let id = cid
+        // A follow, in Chats or in News only: my own users/{me}/channels entry, as `ChatService.setMute`
+        // writes for a followed channel. That one cannot see a News-only follow (not a chat row) and
+        // would write the channel's own document instead. "Forever" is kept as 0 = no end.
+        if follows.allIncludingNews[id] != nil {
+            let always = until > Date().timeIntervalSince1970 * 1000 + 3600 * 24 * 365 * 5 * 1000
+            ChannelService.setMuted(cid: id, on, until: always ? 0 : until)
+            Self.say(on ? "Notifications off" : "Notifications on")
+            return
+        }
         // The toast after the write says yes, not before.
         Task { @MainActor in
             if await ChatService.setMute(id, until: until) { Self.say(on ? "Notifications off" : "Notifications on") }
@@ -228,9 +271,6 @@ struct NewsChannelBar: View {
             } catch is NewsBarRequested {
                 state.answered(ok: false, facts: facts, now: Date())
                 Self.say(ChannelFollowerBar.requestSent)
-            } catch is NewsBarAlready {
-                // Nothing changed: the listener's truth, no toast.
-                state.answered(ok: false, facts: facts, now: Date())
             } catch {
                 state.answered(ok: false, facts: facts, now: Date())
                 Self.say(failWords(error))
@@ -241,9 +281,6 @@ struct NewsChannelBar: View {
 
 /// Add to Chats only filed a join request (a channel that turned approval-only meanwhile).
 private struct NewsBarRequested: Error {}
-
-/// "+ Add to News" found a follow already there (the listener was behind): nothing to say.
-private struct NewsBarAlready: Error {}
 
 /// Reports the press so the island under the Button scales (ANIMATIONS 17.5/17.6).
 private struct NewsIslandPressStyle: ButtonStyle {

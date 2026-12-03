@@ -1827,6 +1827,13 @@ struct ThreadView: View {
         canShowComposer && !preview && guest == nil && !channelFollowerBarShown
     }
 
+    /// A channel visitor's bottom Search (owner 2026-12-03): only when its posts are readable from
+    /// outside, as the header's Search was (owner 2026-11-30).
+    private func guestSearch(_ guest: PublicGroupGuest) -> (() -> Void)? {
+        guard guest.readable, guest.preview.isChannel else { return nil }
+        return { activateSearch() }
+    }
+
     private var sendingClosed: Bool {
         notAMember || groupModBlocked || cannotSendAnnouncement || iAmMuted || repo.iBlocked
             || requestStance == .incoming || (requestStance == .awaitingReply && !keyAccepted)
@@ -1843,7 +1850,7 @@ struct ThreadView: View {
                 // A visitor searching a channel (2026-11-30) gets the search's up/down bar instead.
                 // No lift of its own: this bar is in the safe-area bar, so the overlays already
                 // stand on its top (`ComposerLiftBox.setComposerUp`, owner 2026-10-23 / 2026-11-21).
-                PublicJoinBar(guest: guest).transition(.opacity)
+                PublicJoinBar(guest: guest, onSearch: guestSearch(guest)).transition(.opacity)
             } else if selecting {
                 selectionActionBar.transition(.move(edge: .bottom).combined(with: .opacity))
             } else if searchActive {
@@ -1853,10 +1860,10 @@ struct ThreadView: View {
                 // ⛔ A FOLLOWER GETS MUTE HERE (owner 2026-10-31, from the reference app: Join turns
                 // into Mute / Unmute). Replaces the empty bottom of 2026-10-29; the same bar as Follow,
                 // so the tap morphs one into the other.
-                ChannelFollowerBar(conv: conv).transition(.opacity)
+                ChannelFollowerBar(conv: conv, onSearch: { activateSearch() }).transition(.opacity)
             } else if let conv = conversation, conv.isChannel, !conv.users.contains(me), !groupModHidesChat {
                 // Not following: Follow where the composer goes (`ChannelFollowerBar`).
-                ChannelFollowerBar(conv: conv).transition(.opacity)
+                ChannelFollowerBar(conv: conv, onSearch: { activateSearch() }).transition(.opacity)
             } else if conversation == nil, ChannelFollows.shared.entry(cid) != nil {
                 // A channel I follow whose doc has not loaded yet (owner 2026-10-29: a follower
                 // got the composer in that gap, typed, and the post was refused). Nothing until it
@@ -8407,13 +8414,21 @@ struct ThreadView: View {
                               deleteEnabled: true,
                               cancel: { exitSelection() })
         }
-        // A channel, mine or one I follow: Search, top right (owner 2026-11-07). A follower's bell
-        // went: the Mute bar at the bottom already does it, so the bell was the same button twice.
-        // A visitor whose posts are readable gets it too (owner 2026-11-30: the visitor page had no
-        // search icon while the same channel followed had one); its posts are open to read.
-        if let conv = conversation, conv.isChannel,
-           conv.users.contains(me) || ChannelFollows.shared.follows(conv.id)
-            || (guest?.readable == true && guest?.preview.isChannel == true) {
+        // ⛔ A CHANNEL I AM NOT AN ADMIN OF: SHARE, TOP RIGHT (owner 2026-12-03, his Fariin News
+        // screenshot). Search moved to the bottom bar's right (`ChannelViewerBar`): a follower, a
+        // visitor and a channel not followed all get the same header.
+        if let p = guest?.preview, p.isChannel {
+            return .custom([ChatNavigationItem.BarButton(
+                id: "chshare", image: "ic_share_up", accessibilityLabel: "Share",
+                action: { ChannelViewerBar.share(guest: p) })])
+        }
+        if let conv = conversation, conv.isChannel, !conv.users.contains(me) {
+            return .custom([ChatNavigationItem.BarButton(
+                id: "chshare", image: "ic_share_up", accessibilityLabel: "Share",
+                action: { ChannelViewerBar.share(conv) })])
+        }
+        // My own channel (an admin, the composer at the bottom): Search, top right (owner 2026-11-07).
+        if let conv = conversation, conv.isChannel, conv.users.contains(me) {
             return .custom([ChatNavigationItem.BarButton(
                 id: "chsearch",
                 image: "ic_search_outline",
