@@ -6,14 +6,15 @@ import UIKit
 /// in from For you and search) when `takesOver` says so; with News off both draw today's bar.
 /// ⛔ THREE BUTTONS (owner 2026-12-03, `ChannelViewerBar`): left round "add chat", centre capsule,
 /// right round Search.
-///   • Not following: centre "Follow" (owner 2026-12-03: "I'm not following the channel yet, so why
-///     are you showing me Add to News?"), a normal follow into Chats; left the same.
+///   • Not following: ONLY the wide centre "Follow" (owner 2026-12-03: "I'm not following the
+///     channel yet, so why are you showing me Add to News?"; build 1304: no side buttons yet), a
+///     normal follow into Chats.
 ///   • News-only: centre Mute / Unmute; left Add to Chats (`ChannelService.follow`, lands muted with
 ///     no unread backlog), held: Add to Chats / Remove from News.
 ///   • Following (or a member): centre Mute / Unmute (tap; hold for the timed choices); left the
 ///     chat's menu: Archive / Unarchive, and for followers Move to News (demote) / Remove from Chats
-///     (`LeaveGroupUndo`, 5 s Undo, page stays). While that removal waits the centre says "Follow"
-///     and the left is "add chat" again: either tap takes the removal back.
+///     (`LeaveGroupUndo`, 5 s Undo, page stays). While that removal waits the bar is the wide
+///     "Follow" alone again: a tap takes the removal back.
 /// State: `NewsBarState` (pure; its `.addToNews` label is drawn as "Follow"). No haptic on a change
 /// (owner 2026-10-31).
 struct NewsChannelBar: View {
