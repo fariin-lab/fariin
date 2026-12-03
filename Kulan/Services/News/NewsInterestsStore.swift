@@ -53,6 +53,8 @@ struct NewsInterestsSnapshot: Codable, Equatable {
     @ObservationIgnored private var listV = 0
     /// `excluded` holds a change the server has not taken yet.
     @ObservationIgnored private(set) var excludedDirty = false
+    /// The list the server is known to hold; nil = not known (a disk copy with an unsent change).
+    @ObservationIgnored private var serverExcluded: [NewsTopicKey]? = nil
     /// The `excluded` send running now; the next one waits for it.
     @ObservationIgnored private var excludedSave: Task<Bool, Never>?
     @ObservationIgnored private var excludedToken = 0
@@ -73,8 +75,10 @@ struct NewsInterestsSnapshot: Codable, Equatable {
                 if let local {
                     self.excluded = local
                     self.excludedDirty = true
+                    self.serverExcluded = nil
                 } else if snap.excludedDirty == true {
                     self.excludedDirty = true
+                    self.serverExcluded = nil
                 }
             }
         }
@@ -119,6 +123,7 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         topics = []
         excluded = []
         excludedDirty = false
+        serverExcluded = nil
         excludedSave = nil
         listV = 0
         ready = false
@@ -131,7 +136,8 @@ struct NewsInterestsSnapshot: Codable, Equatable {
     func setExcluded(_ keys: [NewsTopicKey]) {
         guard let me = uid, keys != excluded else { return }
         excluded = keys
-        excludedDirty = true
+        // Off and on again = what the server has: nothing to send, no restart.
+        excludedDirty = serverExcluded.map { keys != $0 } ?? true
         persist(me)
     }
 
@@ -159,11 +165,13 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         var took = false
         while excludedDirty, epoch == ep, uid == me {
             let sent = excluded
+            // An answer without `excluded` is a server that does not keep the list yet: not taken.
             guard let answer = try? await NewsAPI.interests(set: nil, exclude: sent),
-                  epoch == ep, uid == me else { break }
+                  epoch == ep, uid == me, answer.excluded != nil else { break }
             took = true
             if let t = answer.topics { topics = t }
-            if excluded == sent { excludedDirty = false }
+            serverExcluded = sent
+            excludedDirty = excluded != sent
             persist(me)
         }
         return took
@@ -181,6 +189,7 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         topics = a.topics ?? []
         excluded = a.excluded ?? []
         excludedDirty = false
+        serverExcluded = excluded
         NewsForYouStore.shared.interestsChanged()
     }
 
@@ -210,7 +219,7 @@ struct NewsInterestsSnapshot: Codable, Equatable {
             if let pending { self.selected = pending.filter { id in answer.list.contains { $0.id == id } } }
             if let localExcluded {
                 self.excluded = localExcluded
-                self.excludedDirty = true
+                self.excludedDirty = localExcluded != self.serverExcluded
             }
             // The server's own hidden channels, so the Hidden Channels page can unhide them here too.
             if let hidden = answer.hidden { NewsForYouStore.shared.seedServerHidden(hidden) }
@@ -220,7 +229,7 @@ struct NewsInterestsSnapshot: Codable, Equatable {
                           name: NewsInterestsSnapshot.name, uid: me)
             // A change an earlier send lost goes again; the pages served after it follow it (the
             // rows on screen stay, no restart under the reader).
-            if localExcluded != nil {
+            if self.excludedDirty {
                 Task { @MainActor [weak self] in _ = await self?.saveExcluded() }
             }
         }
