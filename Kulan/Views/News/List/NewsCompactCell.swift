@@ -53,10 +53,8 @@ final class NewsCompactCell: UICollectionViewCell {
         highlight.isUserInteractionEnabled = false
         root.addSubview(highlight)
 
-        avatarView.contentMode = .scaleAspectFill
-        avatarView.clipsToBounds = true
-        avatarView.layer.cornerRadius = NewsRowMetrics.avatar / 2
-        avatarView.backgroundColor = .secondarySystemFill
+        // The channel squircle, as channels are drawn everywhere else (`NewsChannelFace`).
+        NewsChannelFace.shape(avatarView, side: NewsRowMetrics.avatar)
         root.addSubview(avatarView)
 
         nameLabel.font = NewsRowMetrics.nameFont
@@ -233,25 +231,10 @@ final class NewsCompactCell: UICollectionViewCell {
 
     private func loadAvatar(_ post: NewsPost) {
         avatarTask?.cancel()
-        let ch = post.channel
-        // The letter first (never a bare grey circle), the photo over it when it lands.
-        let letter = NewsChannelFace.letterImage(ch, side: NewsRowMetrics.avatar)
-        avatarView.image = letter
-        guard let ref = NewsChannelFace.photoRef(ch) else { return }
-        // Sizes are POINTS: the loader multiplies by the screen scale itself.
-        let size = CGSize(width: NewsRowMetrics.avatar, height: NewsRowMetrics.avatar)
-        if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
-            avatarView.image = hit
-            return
-        }
+        // The channel placeholder first (never a bare dark circle), the photo over it when it lands.
         let id = post.id
-        let cid = ch.cid
-        let direct = ch.photoRef == ref ? ch.photoUrl : nil
-        avatarTask = Task { @MainActor [weak self] in
-            let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid, direct: direct)
-            guard !Task.isCancelled, let self, self.post?.id == id, let img else { return }
-            self.avatarView.image = img
-        }
+        avatarTask = NewsChannelFace.show(post.channel, in: avatarView, side: NewsRowMetrics.avatar,
+                                          still: { [weak self] in self?.post?.id == id })
     }
 
     private func loadThumb(_ post: NewsPost) {

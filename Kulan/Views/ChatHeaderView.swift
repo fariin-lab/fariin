@@ -665,20 +665,9 @@ final class HeaderAvatarView: UIView {
     private func applyPlaceholder() {
         let dark = traitCollection.userInterfaceStyle == .dark
         if squircle {
-            let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
-            let fill = AvatarPalette.placeholderFillUI.resolvedColor(with: traits)
-            let box = CGRect(x: 0, y: 0, width: size, height: size)
-            layer.contents = UIGraphicsImageRenderer(size: box.size).image { _ in
-                fill.setFill()
-                UIBezierPath(cgPath: AvatarShape.cgPath(in: box)).fill()
-                // The megaphone `AvatarView` draws for a channel with no photo (owner 2026-10-29:
-                // "channel icon is not appearing" at the top of the chat).
-                let cfg = UIImage.SymbolConfiguration(pointSize: size * 0.35, weight: .medium)
-                if let m = UIImage(systemName: "megaphone.fill", withConfiguration: cfg)?
-                    .withTintColor(.white, renderingMode: .alwaysOriginal) {
-                    m.draw(at: CGPoint(x: (size - m.size.width) / 2, y: (size - m.size.height) / 2))
-                }
-            }.cgImage
+            // The megaphone `AvatarView` draws for a channel with no photo (owner 2026-10-29:
+            // "channel icon is not appearing" at the top of the chat). Shared with the News rows.
+            layer.contents = AvatarPalette.channelPlaceholderImage(size: size, dark: dark).cgImage
             layer.contentsScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
             return
         }

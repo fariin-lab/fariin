@@ -295,6 +295,41 @@ enum AvatarPalette {
         return disc
     }
     private static let discCache = NSCache<NSString, UIImage>()
+
+    /// A channel with no photo, for UIKit: the placeholder grey in the channel squircle with the white
+    /// megaphone, the picture `AvatarView` draws for a channel (owner 2026-10-29). One drawing for the
+    /// chat header and the News rows.
+    static func channelPlaceholderImage(size: CGFloat, dark: Bool) -> UIImage {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        let fill = placeholderFillUI.resolvedColor(with: traits)
+        let box = CGRect(x: 0, y: 0, width: size, height: size)
+        return UIGraphicsImageRenderer(size: box.size).image { _ in
+            fill.setFill()
+            UIBezierPath(cgPath: AvatarShape.cgPath(in: box)).fill()
+            let cfg = UIImage.SymbolConfiguration(pointSize: size * 0.35, weight: .medium)
+            if let m = UIImage(systemName: "megaphone.fill", withConfiguration: cfg)?
+                .withTintColor(.white, renderingMode: .alwaysOriginal) {
+                m.draw(at: CGPoint(x: (size - m.size.width) / 2, y: (size - m.size.height) / 2))
+            }
+        }
+    }
+
+    /// The same picture with its light and dark versions in one image asset, so an image view
+    /// follows the appearance by itself. Cached per size.
+    static func channelPlaceholder(size: CGFloat) -> UIImage? {
+        guard size > 0 else { return nil }
+        let key = "\(size)" as NSString
+        if let hit = channelCache.object(forKey: key) { return hit }
+        let asset = UIImageAsset()
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        asset.register(channelPlaceholderImage(size: size, dark: false), with: light)
+        asset.register(channelPlaceholderImage(size: size, dark: true), with: dark)
+        let img = asset.image(with: light)
+        channelCache.setObject(img, forKey: key)
+        return img
+    }
+    private static let channelCache = NSCache<NSString, UIImage>()
 }
 
 extension View {

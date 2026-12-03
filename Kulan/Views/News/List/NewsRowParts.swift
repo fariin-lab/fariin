@@ -257,44 +257,89 @@ final class NewsCardView: UIView {
     }
 }
 
-// MARK: - Channel face (owner 2026-12-03: every row shows its channel's picture)
+// MARK: - Channel face (owner 2026-12-03: every row shows its channel's picture, as channels look elsewhere)
 
-/// The picture a News row draws for its channel. A row built before its channel's head was read
-/// (a channel past the live slots, or one drawn from the disk copy) carries no `photoRef`, and the
-/// row used to keep a bare grey circle for good. This asks the chat list's own copy of the channel
-/// for its photo, and when there is no photo at all it draws the channel's letter on its colour,
-/// as the chat list does. Main actor, memory only: safe in a cell's configure.
+/// The picture a News row draws for its channel, the way the rest of the app draws a channel: the
+/// channel squircle (`AvatarShape`), the photo when there is one, else the grey squircle with the
+/// megaphone (`AvatarPalette.channelPlaceholder`, the same picture as `AvatarView` and the chat
+/// header). A row built before its channel's head was read (a channel past the live slots, or one
+/// drawn from the disk copy) carries no `photoRef`: the chat list's copy of the channel is asked
+/// then, and that `avatarUrl` loads through the chat list's own loader (`ProfilePhotoLoader`).
+/// Main actor, memory only on the first frame: safe in a cell's configure.
 @MainActor enum NewsChannelFace {
-    /// The channel's photo ref: the row's own, else the followed channel's live document, else the
-    /// chat list's conversation (a channel I run or joined as a member).
-    static func photoRef(_ ch: NewsChannelRef) -> String? {
-        if let r = ch.photoRef, !r.isEmpty { return r }
-        if let r = ChannelFollows.shared.liveDoc(ch.cid)?.avatarUrl, !r.isEmpty { return r }
+    /// Where the photo comes from: the row's own ref (News media loader), or the channel's
+    /// `avatarUrl` from the followed channel's live document or the chat list (avatar loader).
+    enum Photo: Equatable {
+        case ref(String)
+        case url(String)
+    }
+
+    static func photo(_ ch: NewsChannelRef) -> Photo? {
+        if let r = ch.photoRef, !r.isEmpty { return .ref(r) }
+        if let r = ChannelFollows.shared.liveDoc(ch.cid)?.avatarUrl, !r.isEmpty { return .url(r) }
         if let c = ConversationsRepository.shared.conversations.first(where: { $0.id == ch.cid }),
-           let r = c.avatarUrl, !r.isEmpty { return r }
+           let r = c.avatarUrl, !r.isEmpty { return .url(r) }
         return nil
     }
 
-    private static let letters = NSCache<NSString, UIImage>()
-
-    /// The channel's first letter, white on its colour, `side` points across.
-    static func letterImage(_ ch: NewsChannelRef, side: CGFloat) -> UIImage {
-        let title = ch.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let letter = title.first.map { String($0).uppercased() } ?? "#"
-        let key = "\(ch.cid)|\(letter)|\(Int(side))" as NSString
-        if let hit = letters.object(forKey: key) { return hit }
-        let colour = NewsChannelColor.color(cid: ch.cid, colorIndex: ch.colorIndex)
-        let size = CGSize(width: side, height: side)
-        let img = UIGraphicsImageRenderer(size: size).image { _ in
-            colour.setFill()
-            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
-            let font = UIFont.systemFont(ofSize: max(7, side * 0.46), weight: .semibold)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
-            let s = NSAttributedString(string: letter, attributes: attrs)
-            let b = s.size()
-            s.draw(at: CGPoint(x: (side - b.width) / 2, y: (side - b.height) / 2))
+    /// One string per photo source ("" = none), for callers that skip a reload of the same face.
+    static func key(_ ch: NewsChannelRef) -> String {
+        switch photo(ch) {
+        case .ref(let r)?: return "r|" + r
+        case .url(let u)?: return "u|" + u
+        case nil: return ""
         }
-        letters.setObject(img, forKey: key)
-        return img
+    }
+
+    /// Shapes an image view `side` points across as a channel avatar: the squircle mask, no fill
+    /// behind it (a missing picture shows the placeholder, never a bare dark disc).
+    static func shape(_ v: UIImageView, side: CGFloat) {
+        v.contentMode = .scaleAspectFill
+        v.clipsToBounds = true
+        v.layer.cornerRadius = 0
+        v.backgroundColor = .clear
+        let mask = CAShapeLayer()
+        mask.path = AvatarShape.cgPath(in: CGRect(x: 0, y: 0, width: side, height: side))
+        v.layer.mask = mask
+    }
+
+    /// Puts the channel's face in `v`: a photo already in memory at once, else the placeholder and
+    /// the photo over it when it lands, if `still()` says the view still shows this channel. The
+    /// returned task is the load (nil when nothing loads); the caller cancels it on reuse.
+    @discardableResult
+    static func show(_ ch: NewsChannelRef, in v: UIImageView, side: CGFloat,
+                     still: @escaping @MainActor () -> Bool) -> Task<Void, Never>? {
+        let placeholder = AvatarPalette.channelPlaceholder(size: side)
+        switch photo(ch) {
+        case nil:
+            v.image = placeholder
+            return nil
+        case .ref(let ref)?:
+            // Sizes are POINTS: the loader multiplies by the screen scale itself.
+            let size = CGSize(width: side, height: side)
+            if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
+                v.image = hit
+                return nil
+            }
+            v.image = placeholder
+            let cid = ch.cid
+            let direct = ch.photoUrl
+            return Task { @MainActor [weak v] in
+                let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid, direct: direct)
+                guard !Task.isCancelled, let v, let img, still() else { return }
+                v.image = img
+            }
+        case .url(let url)?:
+            if let hit = ProfilePhotoLoader.shared.cachedAvatar(url) {
+                v.image = hit
+                return nil
+            }
+            v.image = placeholder
+            return Task { @MainActor [weak v] in
+                let img = await ProfilePhotoLoader.shared.avatar(url)
+                guard !Task.isCancelled, let v, let img, still() else { return }
+                v.image = img
+            }
+        }
     }
 }
