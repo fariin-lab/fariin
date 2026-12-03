@@ -2857,7 +2857,8 @@ enum NewsListRow: Hashable {
     }
 
     /// Only the feed carries the refresh control (search results never refresh). One left spinning
-    /// is ended first (`detachPull`), so it never goes away mid-animation.
+    /// is ended first (`detachPull`), and it stays on until its glide back is over (`finishRetract`
+    /// calls this again), so it never goes away mid-animation and leaves its inset behind.
     private func updateRefreshControl() {
         guard isViewLoaded else { return }
         let cv = collectionView
@@ -2865,7 +2866,7 @@ enum NewsListRow: Hashable {
         if case .feed = content { wanted = true } else { wanted = false }
         if wanted {
             if cv.refreshControl !== refresh { cv.refreshControl = refresh }
-        } else if cv.refreshControl != nil, !refresh.isRefreshing {
+        } else if cv.refreshControl != nil, !refresh.isRefreshing, pullPhase == .idle {
             cv.refreshControl = nil
         }
     }
