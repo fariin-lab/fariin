@@ -1030,16 +1030,32 @@ struct ArticleEditorContext {
 
     // MARK: - Undo
 
+    // The manager groups by event: a `record` in the same event as the tap (committing marked text,
+    // a typing flush) leaves a group open, and undo()/redo() with an open group throws (crash in build
+    // 1301). So when a group is open, run the step on the next main turn, after the event closed it.
     func performUndo() {
-        guard doc.undo.canUndo else { return }
         if let seg = focusedSegment, seg.markedTextRange != nil { seg.unmarkText() }
-        doc.undo.undo()
-        refreshUndoButtons()
+        runUndoStep(tries: 2) { um in
+            guard um.canUndo else { return }
+            um.undo()
+        }
     }
 
     func performRedo() {
-        guard doc.undo.canRedo else { return }
-        doc.undo.redo()
+        runUndoStep(tries: 2) { um in
+            guard um.canRedo else { return }
+            um.redo()
+        }
+    }
+
+    private func runUndoStep(tries: Int, _ step: @escaping (UndoManager) -> Void) {
+        let um = doc.undo
+        guard um.groupingLevel == 0, !um.isUndoing, !um.isRedoing else {
+            guard tries > 0 else { return }
+            DispatchQueue.main.async { [weak self] in self?.runUndoStep(tries: tries - 1, step) }
+            return
+        }
+        step(um)
         refreshUndoButtons()
     }
 
