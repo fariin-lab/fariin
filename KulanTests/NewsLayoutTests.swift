@@ -603,7 +603,8 @@ final class NewsLayoutTests: XCTestCase {
                                                  expanded: false, pitch: 22, media: [], hasCard: false)
         XCTAssertTrue(summary.isSummary)
         XCTAssertEqual(summary.text, CGRect(x: 68, y: 25, width: 309, height: 20))
-        XCTAssertEqual(summary.height, 63)
+        // 25 + 20 + 18 = 63 is under the avatar's floor (8 + 44 + 18).
+        XCTAssertEqual(summary.height, 70)
         let card = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                               expanded: false, pitch: 22, media: [], hasCard: true)
         XCTAssertEqual(card.card, CGRect(x: 68, y: 25, width: 309, height: 56))
