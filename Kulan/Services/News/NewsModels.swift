@@ -58,7 +58,10 @@ enum NewsCard: Codable, Hashable {
     case poll(question: String)
     case file(name: String, size: Int64?)
     case voice(durationSec: Int)
-    case article(title: String, coverRef: String?)
+    /// `mins`: the reading time when the row knows it (Added: the message's `article.mins`; For you:
+    /// the wire's `mins`, which the server does not send yet). nil = unknown, the card says "Article".
+    /// Optional with a default, so older disk copies and the two-value calls still work.
+    case article(title: String, coverRef: String?, mins: Int? = nil)
 }
 
 struct NewsChannelRef: Codable, Hashable {
@@ -120,11 +123,66 @@ struct NewsPost: Codable, Hashable, Identifiable {
     /// The post replies to another post: the replied post's words, at most 120 characters (wire
     /// `rp.x`, or the message's `replyTo`). nil = not a reply. Drawn as the chat's reply strip.
     var replyText: String? = nil
+    /// A sticker post's art (owner's sticker design 2, 2026-12-03: the sticker itself in Full rows).
+    /// Added: from the message's own sticker fields; For you: the wire's `st` (the server does not
+    /// send it yet). nil = not a sticker, or not known: the row shows the word "Sticker". Optional
+    /// with a default, so older disk copies still decode.
+    var sticker: NewsSticker? = nil
 
     /// The album's full size: never less than the media we hold.
     var totalMedia: Int { max(media.count, mediaCount ?? 0) }
 
     var pk: String { pos.pk }
+}
+
+/// A sticker post's art, the same fields the chat draws a sticker from (`Message.sticker`): the pack
+/// and file, and `url` + `enc` = the message's `imageUrl` / `enc` (a still picture, a video sticker's
+/// poster; a group that keeps files in the clear has a plain `enc`).
+struct NewsSticker: Codable, Hashable {
+    let pack: String
+    let id: String
+    var emoji: String?
+    var animated: Bool
+    var url: String?
+    var enc: EncMeta?
+    var video: Bool
+
+    /// The chat's sticker value for `RowStickerView` (as `Message.sticker` builds it).
+    var art: Sticker {
+        var s = Sticker(source: pack == StickerPackIds.mine ? .mine : .bundled, packId: pack, stickerId: id,
+                        emoji: emoji ?? "", animated: animated)
+        if video { s.kind = StickerKind.video.rawValue }
+        if pack == StickerPackIds.pub { s.sha = id }
+        return s
+    }
+
+    /// From a message's fields (`stickerPack`, `stickerId`, `emoji`, `animated`, `imageUrl`, `enc`,
+    /// `stickerKind`), or the For you wire's short names (`p`, `i`, `e`, `a`, `u`, `enc`, `vid`).
+    /// nil without a pack and a file.
+    init?(message d: [String: Any]) {
+        guard let p = d["stickerPack"] as? String, !p.isEmpty, p.count <= 64,
+              let i = d["stickerId"] as? String, !i.isEmpty, i.count <= 128 else { return nil }
+        pack = p
+        id = i
+        emoji = (d["emoji"] as? String).flatMap { $0.isEmpty || $0.count > 8 ? nil : $0 }
+        animated = d["animated"] as? Bool ?? false
+        url = (d["imageUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        enc = (d["enc"] as? [String: Any]).flatMap(EncMeta.init(map:))
+        video = StickerWire(data: d, pack: p)?.isVideo == true
+        if video { animated = false }
+    }
+
+    init?(wire d: [String: Any]) {
+        guard let p = d["p"] as? String, !p.isEmpty, p.count <= 64,
+              let i = d["i"] as? String, !i.isEmpty, i.count <= 128 else { return nil }
+        pack = p
+        id = i
+        emoji = (d["e"] as? String).flatMap { $0.isEmpty || $0.count > 8 ? nil : $0 }
+        video = d["vid"] as? Bool ?? false
+        animated = !video && (d["a"] as? Bool ?? false)
+        url = (d["u"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        enc = (d["enc"] as? [String: Any]).flatMap(EncMeta.init(map:))
+    }
 }
 
 /// A channel post by id (a forward's source).

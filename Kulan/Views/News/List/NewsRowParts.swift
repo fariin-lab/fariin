@@ -154,8 +154,8 @@ final class NewsCardView: UIView {
             return ("doc", name.isEmpty ? "File" : name, s)
         case .voice(let d):
             return ("waveform", "Voice message", NewsRowMetrics.durationLabel(d))
-        case .article(let t, _):
-            return ("doc.richtext", t.isEmpty ? "Article" : t, "Article")
+        case .article(let t, _, let mins):
+            return ("doc.richtext", t.isEmpty ? "Article" : t, NewsExpandedMetrics.articleLabel(mins: mins))
         }
     }
 
@@ -166,7 +166,7 @@ final class NewsCardView: UIView {
         title.text = w.title
         subtitle.text = w.subtitle
         var ref: String?
-        if case .article(_, let c) = card, let c, !c.isEmpty { ref = c }
+        if case .article(_, let c, _) = card, let c, !c.isEmpty { ref = c }
         cover.isHidden = ref == nil
         if ref != coverRef {
             coverRef = ref
@@ -203,6 +203,145 @@ final class NewsCardView: UIView {
         let tx = icon.frame.maxX + 12
         title.frame = CGRect(x: tx, y: 9, width: max(0, right - tx), height: 20)
         subtitle.frame = CGRect(x: tx, y: 29, width: max(0, right - tx), height: 18)
+    }
+}
+
+// MARK: - Article card (owner's design 5, 2026-12-03)
+
+/// An article post in a Full row: the cover the column's width (aspect fill, corner 16 continuous)
+/// with a dark fade behind the words, and on it, 12 pt in, "Article · 4 min read" (13, light grey) over
+/// the title (19 semibold white, two lines, "…"). No cover: the channel's colour under the same fade
+/// and words. The height is the layout's (`NewsExpandedMetrics.cardBoxHeight`), measured with the
+/// same fonts; the words sit at the bottom.
+final class NewsArticleCardView: UIView {
+    private let cover = UIImageView()
+    private let fade = CAGradientLayer()
+    private let label = UILabel()
+    private let title = UILabel()
+    private var coverTask: Task<Void, Never>?
+    private var coverRef: String?
+    private var loadSize: CGSize = .zero
+    var onTap: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = NewsExpandedMetrics.articleCorner
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.isHidden = true
+        addSubview(cover)
+        // clear -> black 80%, fixed colours: the words are white in light and dark mode alike.
+        fade.colors = [UIColor.black.withAlphaComponent(0).cgColor, UIColor.black.withAlphaComponent(0.8).cgColor]
+        fade.startPoint = CGPoint(x: 0.5, y: 0)
+        fade.endPoint = CGPoint(x: 0.5, y: 1)
+        layer.addSublayer(fade)
+        label.textColor = UIColor(white: 0.87, alpha: 1)
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        title.textColor = .white
+        title.numberOfLines = NewsExpandedMetrics.articleTitleLines
+        title.lineBreakMode = .byTruncatingTail
+        addSubview(title)
+        isAccessibilityElement = false
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func tapped() { onTap?() }
+
+    /// `size`: the card's frame size from the layout (the cover is loaded at it).
+    func configure(title t: String, coverRef ref0: String?, mins: Int?, channel: NewsChannelRef, cid: String,
+                   mid: String, size: CGSize) {
+        backgroundColor = NewsChannelColor.color(cid: channel.cid, colorIndex: channel.colorIndex)
+        label.font = NewsExpandedMetrics.articleLabelFont
+        title.font = NewsExpandedMetrics.articleTitleFont
+        label.text = NewsExpandedMetrics.articleLabel(mins: mins)
+        title.text = t.isEmpty ? "Article" : t
+        let ref = (ref0?.isEmpty ?? true) ? nil : ref0
+        cover.isHidden = ref == nil
+        if ref != coverRef || (ref != nil && cover.image == nil && size != loadSize) {
+            coverRef = ref
+            loadSize = size
+            coverTask?.cancel()
+            coverTask = nil
+            cover.image = nil
+            if let ref, size.width > 0, size.height > 0 {
+                let media = NewsMedia(ref: ref, url: nil, exp: nil, thumbRef: nil, thumbUrl: nil, w: 0, h: 0,
+                                      kind: .photo, durationSec: nil)
+                if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
+                    cover.image = hit
+                } else {
+                    coverTask = Task { @MainActor [weak self] in
+                        let img = await NewsMediaLoader.shared.image(for: media, size: size, cid: cid, mid: mid)
+                        guard !Task.isCancelled, let self, self.coverRef == ref, let img else { return }
+                        self.cover.image = img
+                    }
+                }
+            }
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let m = NewsExpandedMetrics.self
+        let w = bounds.width
+        let h = bounds.height
+        cover.frame = bounds
+        let inner = max(0, w - 2 * m.articleInset)
+        let th = m.articleTitleHeight(title.text ?? "", width: inner, font: title.font)
+        let lh = ceil(label.font.lineHeight)
+        title.frame = CGRect(x: m.articleInset, y: h - m.articleInset - th, width: inner, height: th)
+        label.frame = CGRect(x: m.articleInset, y: title.frame.minY - lh, width: inner, height: lh)
+        // The fade starts 30 pt above the words (the mock) and runs to the bottom.
+        let top = max(0, label.frame.minY - 30)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = CGRect(x: 0, y: top, width: w, height: max(0, h - top))
+        CATransaction.commit()
+    }
+}
+
+// MARK: - Sticker (owner's sticker design 2, 2026-12-03)
+
+/// A sticker post's sticker in a Full row: the chat's own sticker view (`RowStickerView`: the pack's
+/// copy, the public copy or the sealed file, cached and decoded the same way), no box, no
+/// background. A video sticker shows its still poster with the chat's 22% continuous corners; the
+/// feed does not play it. Takes no touches.
+final class NewsStickerView: UIView {
+    private let art = RowStickerView(frame: .zero)
+    private var isVideo = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        layer.cornerCurve = .continuous
+        addSubview(art)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ s: NewsSticker, cid: String, mid: String) {
+        isVideo = s.video
+        clipsToBounds = s.video
+        art.configure(s.art, url: s.url, enc: s.enc, cid: cid, mid: mid, localData: nil, video: nil)
+        setNeedsLayout()
+    }
+
+    func reset() {
+        art.reset()
+        isVideo = false
+        clipsToBounds = false
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        art.frame = bounds
+        layer.cornerRadius = isVideo ? min(bounds.width, bounds.height) * VideoStickerSpec.cornerFraction : 0
     }
 }
 

@@ -623,6 +623,85 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(empty.height, 70)
     }
 
+    /// The article card (owner's design 5, 2026-12-03): 180 with a cover; else its words + 24, at
+    /// least 88; poll / file / voice keep 56.
+    func testExpandedArticleCardHeights() {
+        let m = NewsExpandedMetrics.self
+        let tf = UIFont.systemFont(ofSize: 30, weight: .semibold)
+        let lf = UIFont.systemFont(ofSize: 20, weight: .regular)
+        let withCover = NewsCard.article(title: "Text: Articles", coverRef: "r2:x", mins: 4)
+        XCTAssertEqual(m.cardBoxHeight(withCover, width: 309, titleFont: tf, labelFont: lf), 180)
+        XCTAssertEqual(m.cardBoxHeight(.poll(question: "Yes?"), width: 309), 56)
+        let short = NewsCard.article(title: "Hi", coverRef: nil)
+        XCTAssertEqual(m.cardBoxHeight(short, width: 309, titleFont: .systemFont(ofSize: 19, weight: .semibold),
+                                       labelFont: .systemFont(ofSize: 13)), 88)
+        // A long title stops at two lines; at a big text size the card grows past 88.
+        let long = NewsCard.article(title: String(repeating: "A long article title ", count: 12), coverRef: nil)
+        let two = ceil(lf.lineHeight) + 2 * ceil(tf.lineHeight) + 24
+        XCTAssertGreaterThan(two, 88)
+        XCTAssertEqual(m.cardBoxHeight(long, width: 309, titleFont: tf, labelFont: lf), two)
+        // An empty cover ref is no cover.
+        XCTAssertEqual(m.cardBoxHeight(.article(title: "Hi", coverRef: "", mins: nil), width: 309,
+                                       titleFont: tf, labelFont: lf), 88)
+
+        let row = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                             expanded: false, pitch: 22, media: [], hasCard: true, card: 180)
+        XCTAssertEqual(row.card, CGRect(x: 68, y: 25, width: 309, height: 180))
+        XCTAssertEqual(row.height, 223)
+        let withText = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
+                                                  expanded: false, pitch: 22, media: [], hasCard: true, card: 88)
+        XCTAssertEqual(withText.card, CGRect(x: 68, y: 53, width: 309, height: 88))
+        XCTAssertEqual(withText.height, 159)
+    }
+
+    /// A sticker post (owner's sticker design 2, 2026-12-03): 160 x 160 where the text would be.
+    func testExpandedStickerRow() {
+        let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                           expanded: false, pitch: 22, media: [], hasCard: false,
+                                           sticker: NewsExpandedMetrics.stickerSide)
+        XCTAssertEqual(l.sticker, CGRect(x: 68, y: 25, width: 160, height: 160))
+        XCTAssertNil(l.text)
+        XCTAssertEqual(l.height, 203)
+        // Under a reply strip: 12 pt below it.
+        let r = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                           expanded: false, pitch: 22, media: [], hasCard: false, reply: 44,
+                                           sticker: 160)
+        XCTAssertEqual(r.sticker, CGRect(x: 68, y: 81, width: 160, height: 160))
+        XCTAssertEqual(r.height, 259)
+        // A column narrower than 160 keeps it square inside the column.
+        let narrow = NewsExpandedMetrics.layout(width: 200, forwarded: false, textLines: 0, summary: false,
+                                                expanded: false, pitch: 22, media: [], hasCard: false, sticker: 160)
+        XCTAssertEqual(narrow.sticker, CGRect(x: 68, y: 25, width: 116, height: 116))
+        XCTAssertNil(NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                                expanded: false, pitch: 22, media: [], hasCard: false).sticker)
+    }
+
+    func testNewsStickerFromMessageAndWire() {
+        let s = NewsSticker(message: ["stickerPack": "topi", "stickerId": "topi_05", "emoji": "x",
+                                     "animated": true, "imageUrl": "https://x/y.png"])
+        XCTAssertEqual(s?.pack, "topi")
+        XCTAssertEqual(s?.id, "topi_05")
+        XCTAssertEqual(s?.animated, true)
+        XCTAssertEqual(s?.video, false)
+        XCTAssertEqual(s?.url, "https://x/y.png")
+        XCTAssertEqual(s?.art.source, .bundled)
+        XCTAssertEqual(NewsSticker(message: ["stickerPack": "mine", "stickerId": "a"])?.art.source, .mine)
+        XCTAssertNil(NewsSticker(message: ["stickerPack": "topi"]))
+        XCTAssertNil(NewsSticker(message: ["stickerPack": "", "stickerId": "a"]))
+        let w = NewsSticker(wire: ["p": "pub", "i": "abc", "vid": true, "a": true, "u": "https://s/p.png"])
+        XCTAssertEqual(w?.video, true)
+        XCTAssertEqual(w?.animated, false)
+        XCTAssertEqual(w?.art.sha, "abc")
+        XCTAssertEqual(w?.art.isVideo, true)
+        XCTAssertNil(NewsSticker(wire: ["p": "pub"]))
+    }
+
+    func testArticleCardLabel() {
+        XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: 4), "Article \u{00B7} 4 min read")
+        XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: nil), "Article")
+        XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: 0), "Article")
+    }
+
     func testExpandedGalleryRows() {
         let photo = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                                expanded: false, pitch: 22, media: [CGSize(width: 800, height: 600)],

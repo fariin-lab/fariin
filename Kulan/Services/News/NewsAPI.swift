@@ -226,6 +226,8 @@ enum NewsWire {
             if out.forwardRef != nil { out.forwardPhoto = forwardPhoto(d["fwp"]) }
         }
         if let rp = d["rp"] as? [String: Any] { out.replyText = NewsReplyText.clean(string(rp["x"])) }
+        // A sticker's art (`st`, 2026-12-03); older servers send none and the row says "Sticker".
+        if type == .sticker, let st = d["st"] as? [String: Any] { out.sticker = NewsSticker(wire: st) }
         return out
     }
 
@@ -246,7 +248,7 @@ enum NewsWire {
                          verified: NewsPostFilter.flag(q["v"]))
     }
 
-    /// `card`: `{k: "poll", q}` | `{k: "file", name, size?}` | `{k: "voice", d}` | `{k: "article", title, cover?}`
+    /// `card`: `{k: "poll", q}` | `{k: "file", name, size?}` | `{k: "voice", d}` | `{k: "article", title, cover?, mins?}`
     /// (the long names `kind` / `question` / `durationSec` / `coverRef` are read too).
     static func card(_ v: Any?) -> NewsCard? {
         guard let c = v as? [String: Any] else { return nil }
@@ -258,8 +260,9 @@ enum NewsWire {
         case "voice":
             return .voice(durationSec: max(0, int(c["d"]) ?? int(c["durationSec"]) ?? 0))
         case "article":
+            let mins = (int(c["mins"]) ?? int(c["mn"])).flatMap { (1...250).contains($0) ? $0 : nil }
             return .article(title: string(c["title"]) ?? "New article",
-                            coverRef: string(c["cover"]) ?? string(c["coverRef"]))
+                            coverRef: string(c["cover"]) ?? string(c["coverRef"]), mins: mins)
         default:
             return nil
         }

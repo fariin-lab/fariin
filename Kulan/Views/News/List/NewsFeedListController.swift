@@ -1485,7 +1485,7 @@ enum NewsListRow: Hashable {
             let a = NewsExpandedText.body(body, links: p.links, font: font, pitch: pitch, color: .label)
             text = a
             lines = NewsExpandedText.lineCount(a, width: col, pitch: pitch)
-        } else if p.media.isEmpty, p.card == nil, p.quote == nil {
+        } else if p.media.isEmpty, p.card == nil, p.quote == nil, p.sticker == nil {
             let s = NewsCompactText.flatten(p.summary)
             if !s.isEmpty {
                 summary = true
@@ -1503,7 +1503,9 @@ enum NewsListRow: Hashable {
         let shape = NewsExpandedMetrics.layout(width: width, forwarded: !(p.forwardedFrom ?? "").isEmpty,
                                                textLines: lines, summary: summary, expanded: open, pitch: pitch,
                                                media: Array(media), hasCard: p.card != nil,
-                                               reply: reply?.size.height ?? 0, quote: quote?.size.height ?? 0)
+                                               reply: reply?.size.height ?? 0, quote: quote?.size.height ?? 0,
+                                               card: p.card.map { NewsExpandedMetrics.cardBoxHeight($0, width: col) },
+                                               sticker: p.sticker == nil ? 0 : NewsExpandedMetrics.stickerSide)
         return ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text,
                                quote: quote, reply: reply)
     }
@@ -1512,6 +1514,7 @@ enum NewsListRow: Hashable {
         a.text == b.text && a.links == b.links && a.media == b.media && a.card == b.card
             && a.forwardedFrom == b.forwardedFrom && a.summary == b.summary
             && a.quote == b.quote && a.replyText == b.replyText && a.channel.title == b.channel.title
+            && a.sticker == b.sticker
     }
 
     private func wireExpanded(_ c: NewsExpandedCell, post p: NewsPost) {

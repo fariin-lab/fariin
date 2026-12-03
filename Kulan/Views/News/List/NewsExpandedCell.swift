@@ -34,6 +34,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private let gallery = UIScrollView()
     private var items: [NewsGalleryItemView] = []
     private let card = NewsCardView()
+    /// An article post's card (owner's design 5, 2026-12-03): the cover with the title on it.
+    private let articleCard = NewsArticleCardView()
+    /// A sticker post's sticker (owner's sticker design 2, 2026-12-03). Takes no touches: a tap on
+    /// it opens the post like the rest of the row.
+    private let stickerView = NewsStickerView()
     private let separator = UIView()
     /// The quoted post's card under the text and the reply box above it (2026-12-03).
     private let quoteCard = NewsQuoteCardView()
@@ -161,6 +166,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
         card.onTap = { [weak self] in self?.onCard?() }
         root.addSubview(card)
+        articleCard.onTap = { [weak self] in self?.onCard?() }
+        articleCard.isHidden = true
+        root.addSubview(articleCard)
+        stickerView.isHidden = true
+        root.addSubview(stickerView)
 
         separator.backgroundColor = .separator
         separator.isUserInteractionEnabled = false
@@ -299,11 +309,26 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             replySpoken = ""
         }
 
-        if let c = post.card, shape.card != nil {
+        if case .article(let t, let cover, let mins)? = post.card, let box = shape.card {
+            articleCard.configure(title: t, coverRef: cover, mins: mins, channel: post.channel,
+                                  cid: post.channel.cid, mid: post.pos.mid, size: box.size)
+            articleCard.isHidden = false
+            card.isHidden = true
+        } else if let c = post.card, shape.card != nil {
             card.configure(c, cid: post.channel.cid, mid: post.pos.mid)
             card.isHidden = false
+            articleCard.isHidden = true
         } else {
             card.isHidden = true
+            articleCard.isHidden = true
+        }
+
+        if let s = post.sticker, shape.sticker != nil {
+            stickerView.configure(s, cid: post.channel.cid, mid: post.pos.mid)
+            stickerView.isHidden = false
+        } else if !stickerView.isHidden {
+            stickerView.reset()
+            stickerView.isHidden = true
         }
 
         updateAccessibility()
@@ -395,7 +420,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     func channelHitRect(reachAbove: CGFloat) -> CGRect? {
         guard post != nil, !nameLabel.isHidden, nameLabel.bounds.width > 0 else { return nil }
         let name = nameLabel.frame   // in `root`
-        let under = [shape.forward, shape.reply, shape.text, shape.showMore, shape.gallery, shape.card, shape.quote]
+        let under = [shape.forward, shape.reply, shape.text, shape.showMore, shape.gallery, shape.card, shape.quote,
+                     shape.sticker]
             .compactMap { $0?.minY }.filter { $0 >= name.midY }.min() ?? root.bounds.height
         let bottom = max(name.maxY, under)
         let top = max(-max(0, reachAbove), min(name.minY, bottom - 44))
@@ -603,7 +629,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         if let g = shape.gallery {
             gallery.frame = CGRect(x: 0, y: g.minY, width: w, height: g.height)
         }
-        if let c = shape.card { card.frame = c }
+        if let c = shape.card {
+            card.frame = c
+            articleCard.frame = c
+        }
+        if let s = shape.sticker { stickerView.frame = s }
         if let r = shape.reply { replyStrip.frame = r }
         if let q = shape.quote { quoteCard.frame = q }
 

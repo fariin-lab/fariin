@@ -153,6 +153,17 @@ enum NewsExpandedMetrics {
     static let cardHeight: CGFloat = 56
     static let cardCorner: CGFloat = 12
     static let cardIcon: CGFloat = 24
+    /// The article card (owner's design 5, 2026-12-03): the cover the column's width, 180 tall, corner
+    /// 16 continuous, its words on a dark fade 12 pt in. No cover: the channel's colour, as tall as
+    /// the words need (label + title + 24) and at least 88.
+    static let articleCoverHeight: CGFloat = 180
+    static let articleMinHeight: CGFloat = 88
+    static let articleCorner: CGFloat = 16
+    static let articleInset: CGFloat = 12
+    static let articleTitleLines = 2
+    /// A sticker post (owner's sticker design 2, 2026-12-03): the sticker itself, 160 x 160, aspect
+    /// fit, no box, where the text would be, at the column's left.
+    static let stickerSide: CGFloat = 160
     static let bottomInset: CGFloat = 18
     /// The channel line: the name, " · 2h" 5 pt after it, the views on the right at least 6 pt away.
     static let metaGap: CGFloat = 6
@@ -166,6 +177,46 @@ enum NewsExpandedMetrics {
     static let summaryFont = UIFont.systemFont(ofSize: 15, weight: .regular)
     static let cardTitleFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
     static let cardSubtitleFont = UIFont.systemFont(ofSize: 13, weight: .regular)
+
+    /// The article card's fonts follow the chat's text size: scaled with the chat's body font (17 at
+    /// the default size, capped there), which is also what the row cache is keyed on, so the layout
+    /// and the card always measure the same font. Capped so two title lines and the label still fit
+    /// the 180 pt cover.
+    static var articleTitleFont: UIFont {
+        .systemFont(ofSize: min(30, (19 * BubbleMetrics.bodyFont.pointSize / 17).rounded()), weight: .semibold)
+    }
+    static var articleLabelFont: UIFont {
+        .systemFont(ofSize: min(20, (13 * BubbleMetrics.bodyFont.pointSize / 17).rounded()), weight: .regular)
+    }
+
+    /// "Article · 4 min read", or "Article" when the row does not know the reading time.
+    static func articleLabel(mins: Int?) -> String {
+        guard let mins, mins > 0 else { return "Article" }
+        return "Article \u{00B7} \(mins) min read"
+    }
+
+    /// The title's height on the card: its lines (at most two) at the title font's line height.
+    static func articleTitleHeight(_ title: String, width: CGFloat, font: UIFont) -> CGFloat {
+        let line = ceil(font.lineHeight)
+        guard !title.isEmpty, width > 0 else { return line }
+        let r = (title as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                 options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                 attributes: [.font: font], context: nil)
+        let lines = min(articleTitleLines, max(1, Int(ceil(r.height / max(1, font.lineHeight) - 0.01))))
+        return CGFloat(lines) * line
+    }
+
+    /// The card's height in a `width` column: 56 for poll / file / voice; an article 180 with a cover,
+    /// else its words + 24 pt padding, at least 88. Pure for given fonts (tests pass their own).
+    static func cardBoxHeight(_ card: NewsCard, width: CGFloat, titleFont: UIFont? = nil,
+                              labelFont: UIFont? = nil) -> CGFloat {
+        guard case .article(let title, let cover, _) = card else { return cardHeight }
+        if let cover, !cover.isEmpty { return articleCoverHeight }
+        let tf = titleFont ?? articleTitleFont
+        let lf = labelFont ?? articleLabelFont
+        let words = ceil(lf.lineHeight) + articleTitleHeight(title, width: width - 2 * articleInset, font: tf)
+        return max(articleMinHeight, words + 2 * articleInset)
+    }
 
     static func columnWidth(_ width: CGFloat) -> CGFloat { max(0, width - column - trailing) }
     /// The photos' room: from the column to 8 pt from the right edge.
@@ -182,10 +233,11 @@ enum NewsExpandedMetrics {
     /// Every part's frame in row coordinates. `textLines` is the full text's line count (0 = no text
     /// block); `summary` draws one 20 pt summary line instead of the text. `reply` / `quote`: the
     /// heights of the reply box under the text and the quoted post's card under the photos (2026-12-03),
-    /// 0 for none.
+    /// 0 for none. `card`: the card's height (`cardBoxHeight`); nil = the 56 pt card. `sticker`: the
+    /// sticker's side (`stickerSide`), 0 for none.
     static func layout(width: CGFloat, forwarded: Bool, textLines: Int, summary: Bool, expanded: Bool,
                        pitch: CGFloat, media: [CGSize], hasCard: Bool, reply: CGFloat = 0,
-                       quote: CGFloat = 0) -> NewsExpandedLayout {
+                       quote: CGFloat = 0, card: CGFloat? = nil, sticker: CGFloat = 0) -> NewsExpandedLayout {
         var l = NewsExpandedLayout()
         let col = columnWidth(width)
         l.channelLine = CGRect(x: column, y: channelLineY, width: col, height: channelLineHeight)
@@ -224,6 +276,13 @@ enum NewsExpandedMetrics {
             y += reply
             above = true
         }
+        if sticker > 0 {
+            if above { y += mediaGap }
+            let side = min(sticker, col)
+            l.sticker = CGRect(x: column, y: y, width: side, height: side)
+            y += side
+            above = true
+        }
         if !media.isEmpty {
             let sizes = NewsGalleryMath.sizes(media, column: galleryWidth(width))
             if above { y += mediaGap }
@@ -250,8 +309,9 @@ enum NewsExpandedMetrics {
         }
         if hasCard {
             if above { y += galleryGap }
-            l.card = CGRect(x: column, y: y, width: col, height: cardHeight)
-            y += cardHeight
+            let h = max(1, card ?? cardHeight)
+            l.card = CGRect(x: column, y: y, width: col, height: h)
+            y += h
         }
         l.height = max(y + bottomInset, avatarY + avatar + bottomInset)
         return l
@@ -278,6 +338,8 @@ struct NewsExpandedLayout: Equatable {
     /// The reply box above the text and the quoted post's card under it (2026-12-03).
     var reply: CGRect?
     var quote: CGRect?
+    /// A sticker post's sticker (2026-12-03).
+    var sticker: CGRect?
 }
 
 /// Gallery item sizes (SPEC 8.3; one photo per the owner's "Full" picture 2026-12-03). One item: the
