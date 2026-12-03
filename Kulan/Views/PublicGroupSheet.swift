@@ -717,16 +717,9 @@ struct PublicJoinBar: View {
             if p.isChannel {
                 // ⛔ A CHANNEL: THREE BUTTONS (owner 2026-12-03, `ChannelViewerBar`): "add chat" left
                 // (the same follow), Follow in the centre, Search right.
-                HStack(spacing: ChannelViewerBar.spacing) {
-                    Button(action: join) { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
-                        .buttonStyle(.plain)
-                        .disabled(!enabled)
-                        .opacity(enabled ? 1 : 0.45)
-                        .accessibilityLabel("Add to Chats")
-                    joinButton
-                    ChannelBarSearchButton(action: onSearch)
-                }
-                .padding(.horizontal, 16)
+                // Owner 2026-12-03 (build 1304): before the person follows, ONLY the wide Follow
+                // capsule; "add chat" and Search come once they follow (that is the follower's bar).
+                joinButton.padding(.horizontal, 16)
             } else {
                 joinButton.padding(.horizontal, 16)
             }

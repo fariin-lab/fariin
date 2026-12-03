@@ -64,13 +64,17 @@ struct NewsChannelBar: View {
     var body: some View {
         let f = facts
         let label = state.label(f)
+        // Owner 2026-12-03 (build 1304): not following yet = only the wide Follow capsule. The
+        // "add chat" and Search round buttons arrive once they follow.
+        let sides = label != .addToNews
         HStack(spacing: ChannelViewerBar.spacing) {
-            leftButton(label, f)
+            if sides { leftButton(label, f).transition(.scale(scale: 0.6).combined(with: .opacity)) }
             NewsChannelIsland(text: centreText(label, f), filled: label.filled, pressed: pressed, settle: settle)
                 .overlay { control(label, f) }
                 .frame(maxWidth: .infinity)
-            ChannelBarSearchButton(action: onSearch)
+            if sides { ChannelBarSearchButton(action: onSearch).transition(.scale(scale: 0.6).combined(with: .opacity)) }
         }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: sides)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .systemBarChrome()
