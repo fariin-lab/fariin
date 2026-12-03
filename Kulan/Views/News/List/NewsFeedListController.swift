@@ -2679,7 +2679,7 @@ enum NewsListRow: Hashable {
 
     // MARK: Floating avatars (SPEC 8.3, ANIMATIONS 14)
 
-    /// Expanded: one 36 pt avatar per run of same-channel posts, in its slot, stuck to the top of the
+    /// Expanded: one round 46 pt avatar per run of same-channel posts, in its slot, stuck to the top of the
     /// visible feed while the run is on screen, parked at the run's end; pushed left by a gallery
     /// scrolled under it. Never touched (taps go to the row under it).
     private func updateFloatingAvatars() {

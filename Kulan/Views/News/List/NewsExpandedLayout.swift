@@ -385,7 +385,7 @@ enum NewsFloatMath {
         return min(max(slot, visibleTop + m.avatarY), park)
     }
 
-    /// A gallery scrolled under the avatar pushes it left, at most by the column (54 pt) [M55].
+    /// A gallery scrolled under the avatar pushes it left, at most by the column (68 pt) [M55].
     static func galleryPush(scrollX: CGFloat) -> CGFloat {
         -min(max(0, scrollX), NewsExpandedMetrics.column)
     }
