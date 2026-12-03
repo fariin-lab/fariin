@@ -89,11 +89,13 @@ enum NewsPageRules {
     static let menuActionDelay: TimeInterval = 0.25
 
     /// What the News menu holds, in order (SPEC 8.6). "Mark All as Read" is Added only; "Hidden
-    /// Channels" is For you only (stage 3).
-    static func menuActions(segment: NewsSegment) -> [NewsMenuAction] {
+    /// Channels" is For you only (stage 3); "Filter Topics" right after it, For you only and only while
+    /// the topic filter is offered (`NewsTopicFilter.available`, owner 2026-12-03).
+    static func menuActions(segment: NewsSegment, topicsAvailable: Bool = false) -> [NewsMenuAction] {
         var out: [NewsMenuAction] = [.reload]
         if segment == .added { out.append(.markAllRead) }
         if segment == .forYou { out.append(.hiddenChannels) }
+        if segment == .forYou, topicsAvailable { out.append(.filterTopics) }
         out.append(.mode(.compact))
         out.append(.mode(.expanded))
         return out
@@ -106,6 +108,8 @@ enum NewsMenuAction: Hashable {
     case markAllRead
     /// Stage 3: pushes the Hidden Channels page.
     case hiddenChannels
+    /// Opens the "Filter Topics" sheet (owner 2026-12-03).
+    case filterTopics
     case mode(NewsDisplayMode)
 }
 

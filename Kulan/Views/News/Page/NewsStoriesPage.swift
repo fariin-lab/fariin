@@ -78,6 +78,18 @@ struct NewsStoriesPage: View {
         .navigationDestination(for: NewsRoute.self) { route in destination(route) }
         // Stage 3: Hidden Channels (News menu) and the channel directory (caught up's "Find channels").
         .navigationDestination(for: NewsPageRoute.self) { route in pageDestination(route) }
+        // "Filter Topics" (News menu, owner 2026-12-03): the topic sheet. A pick closes it and goes
+        // through the list's own topic switch (the same path the chip row used).
+        .sheet(isPresented: Binding(get: { model.showsTopicSheet },
+                                    set: { model.showsTopicSheet = $0 })) {
+            NewsTopicSheet(selected: NewsForYouStore.shared.topic,
+                           topics: NewsInterestsStore.shared.topics,
+                           onClose: { model.showsTopicSheet = false },
+                           onPick: { key in
+                               model.showsTopicSheet = false
+                               model.router.selectTopic(key)
+                           })
+        }
         // appear() restores the disk copy once, then revalidates; it is also what sets the store's uid
         // (account switch) and its `visible` flag. A bare revalidate() here did nothing at all.
         .onAppear {
@@ -264,9 +276,9 @@ struct NewsTopContent: View {
                 .allowsHitTesting(q.isEmpty)
                 .accessibilityHidden(!q.isEmpty)
         }
-        // The rollout closed (panel) or the server refused: For you goes back to All, no row left
-        // to tap it from.
-        .onChange(of: NewsTopicChips.available) { _, now in
+        // The rollout closed (panel) or the server refused: For you goes back to All, no menu entry
+        // left to change it from.
+        .onChange(of: NewsTopicFilter.available) { _, now in
             if !now, NewsForYouStore.shared.topic != nil { model.router.selectTopic(nil) }
         }
     }
@@ -275,10 +287,12 @@ struct NewsTopContent: View {
         let door = StoryDoorState.shared
         let me = ProfileStore.shared.me
         VStack(spacing: 0) {
-            // The topic chips (owner 2026-12-03): For you only, under the search field, above Friends.
-            // Folded with the strip while searching (above).
-            if model.segment == .forYou, NewsTopicChips.available {
-                NewsTopicChips(router: model.router)
+            // The topic pill (owner 2026-12-03): For you only, while a topic is on, under the search
+            // field, above Friends. Folded with the strip while searching (above). Tap = back to All.
+            if model.segment == .forYou, NewsTopicFilter.available,
+               let title = NewsTopicFilter.pillTitle(selected: NewsForYouStore.shared.topic,
+                                                    topics: NewsInterestsStore.shared.topics) {
+                NewsTopicPill(title: title) { model.router.selectTopic(nil) }
             }
             if showsStrip {
                 NewsFriendsHeading(action: actions.onFriends)

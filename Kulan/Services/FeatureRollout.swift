@@ -30,7 +30,7 @@ enum FeatureKey: String, CaseIterable {
     case news
     /// Writing articles in a channel (`ArticleFeature`).
     case articles
-    /// The topic chips on News For you (`NewsTopicChips`), 2026-12-03. The server checks the same rule
+    /// The topic filter on News For you (`NewsTopicFilter`: News menu > Filter Topics), 2026-12-03. The server checks the same rule
     /// before it filters by a topic.
     case newsTopics
 }

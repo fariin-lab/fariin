@@ -91,7 +91,7 @@ struct NewsToast: Identifiable, Equatable {
     var toast: NewsToast? = nil
     /// The topic chip on; nil = All.
     var topic: NewsTopicKey? = nil
-    /// The server answered a topic call as All this session: the chip row stays hidden.
+    /// The server answered a topic call as All this session: the topic filter stays hidden.
     var topicsRefused = false
 
     /// Posts in the list now.
