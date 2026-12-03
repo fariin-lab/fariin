@@ -5,9 +5,11 @@ import FirebaseFirestore
 //
 // One document, `config/stickers` (signed-in read, written only by the admin panel):
 //   { host: "<sticker host name>", flags: { createVideo, publish, popular, search, strips } }
-// Every flag is OFF until the panel turns it on, and each one can be turned off again without an app
-// update (SPEC 10 #25):
-//   • createVideo off: the maker offers photos only;
+// Every flag is OFF until the panel turns it on, EXCEPT createVideo, and each one can be turned off
+// again without an app update (SPEC 10 #25):
+//   • createVideo (ON unless the panel writes false; owner 2026-12-03, "still not seeing the video
+//     folder"): off = the maker offers photos only. Making a video sticker needs no server: the
+//     sticker is kept on the phone and a send without the library goes the per-message way (R42);
 //   • publish off: a sticker the server picked for the owner's Popular queue is not sent (SPEC 17:
 //     there is no user "Share to Popular"; only owner-approved stickers show in Popular);
 //   • popular off: no Popular icon tab ("Don't show in Popular" stays while `publish` is on);
@@ -21,7 +23,7 @@ final class StickerConfig {
     private init() { state = Self.loadSaved() }
 
     struct Flags: Equatable, Codable {
-        var createVideo = false
+        var createVideo = true
         var publish = false
         var popular = false
         var search = false
@@ -68,7 +70,7 @@ final class StickerConfig {
         var next = Saved()
         if let h = d["host"] as? String { next.host = Self.cleanHost(h) }
         let f = d["flags"] as? [String: Any] ?? [:]
-        next.flags.createVideo = f["createVideo"] as? Bool ?? false
+        next.flags.createVideo = f["createVideo"] as? Bool ?? true
         next.flags.publish = f["publish"] as? Bool ?? false
         next.flags.popular = f["popular"] as? Bool ?? false
         next.flags.search = f["search"] as? Bool ?? false
@@ -113,7 +115,7 @@ final class StickerConfig {
 
 /// The doors of the new sticker surfaces, one place (feature flag for every new screen and path).
 enum StickerFeatures {
-    /// The maker may pick a video.
+    /// The maker may pick a video (on unless `config/stickers` says `createVideo: false`).
     static var createVideo: Bool { StickerConfig.shared.flags.createVideo }
     /// A picked sticker's copy may go to the owner's approval queue (SPEC 17; the server still decides).
     static var publish: Bool { StickerConfig.shared.flags.publish }
