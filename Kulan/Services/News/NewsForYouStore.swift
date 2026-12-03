@@ -306,10 +306,15 @@ struct NewsToast: Identifiable, Equatable {
     /// its outcome (the drop keeps loading until it lands), a reload waits and then runs.
     func refresh(reason: NewsRefreshReason) async -> NewsPullOutcome {
         guard ensureAccount() != nil, didLoadSnapshot else { return .nothing }
+        let ep = epoch
+        let fg = feedGen
         while let running = runningRefresh {
             if reason == .open { return .nothing }
             let outcome = await running.value
             if reason == .pull { return outcome }
+            // A reload asked for a feed (or account) that has gone since: the new one's own open
+            // refresh is enough, no second server call that burns its served list.
+            guard epoch == ep, feedGen == fg else { return .nothing }
         }
         refreshToken += 1
         let token = refreshToken
