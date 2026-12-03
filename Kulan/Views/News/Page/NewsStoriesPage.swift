@@ -188,7 +188,8 @@ struct NewsStoriesPage: View {
     /// on close says so; the change stays marked and goes again at the next appear or foreground.
     private func sendTopics(sayIfFailed: Bool) {
         let store = NewsInterestsStore.shared
-        guard store.excludedDirty || sayIfFailed else { return }
+        // While the sheet is up its ticks are still changing: they go when it closes.
+        guard sayIfFailed || (store.excludedDirty && !model.showsTopicSheet) else { return }
         let router = model.router
         Task { @MainActor in
             if await store.saveExcluded() {
