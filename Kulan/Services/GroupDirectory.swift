@@ -513,6 +513,7 @@ enum GroupNameCheck: Equatable {
             LiveGroupCard.noteChanged()
         }
         previewAt[p.cid] = Date()
+        goneCids[p.cid] = nil   // public again
         if !p.username.isEmpty, deadNames.removeValue(forKey: p.username.lowercased()) != nil {
             LiveGroupCard.noteChanged()
         }
@@ -530,6 +531,71 @@ enum GroupNameCheck: Equatable {
         previews["c:" + cid] = nil
         peeks[cid] = nil
         PreviewDisk.scheduleSave(previewStore, newest: previewAt)
+    }
+
+    // MARK: - Gone: made private or deleted (owner 2026-12-03, build 1304)
+
+    /// ⛔ A GROUP THAT IS NOT PUBLIC ANY MORE LEAVES SEARCH (owner 2026-12-03: "private groups can
+    /// search, fix"). His Recent kept "Waraa @waraa00", a channel the panel had deleted: Recent is
+    /// drawn from what was saved when it was tapped, the kept preview made `warm` skip the server, and
+    /// the tap ended on "This group is not public." with nothing else on the page. Now the server's
+    /// not-found for a group (deleted, made private, its @name dropped) marks it gone here: its kept
+    /// preview and peek are forgotten, its Recent row goes (`RecentSearches.forgetPublicGroup`), and
+    /// search and Similar Channels skip it. A later preview that finds it public again clears it.
+    @MainActor private static var goneCids: [String: Date] = [:]
+
+    /// The server said this group is not public (or does not exist) to me, and nothing said otherwise since.
+    /// For ten minutes: a group made public again is listed by the server's next search after that
+    /// even if nothing here asked for its preview (any preview that finds it clears it sooner).
+    @MainActor static func isGone(cid: String?, name: String? = nil) -> Bool {
+        if let cid, let at = goneCids[cid] {
+            if Date().timeIntervalSince(at) < recheckEvery { return true }
+            goneCids[cid] = nil
+        }
+        if let name, !name.isEmpty, cid == nil, nameIsDead(name) { return true }
+        return false
+    }
+
+    /// The words of the page a gone group's tap lands on (owner 2026-12-03): what happened, plainly,
+    /// for a group and a channel alike. The server's own "This group is not public." said neither.
+    nonisolated static let goneText = "This group or channel is private now, or it was deleted."
+
+    @MainActor fileprivate static func noteGone(cid: String?, name: String?) {
+        var target = cid
+        if let n = name?.lowercased(), !n.isEmpty {
+            if target == nil { target = nameToCid[n] ?? previews["n:" + n]?.cid }
+            nameToCid[n] = nil
+            previews["n:" + n] = nil
+            if deadNames[n] == nil { deadNames[n] = Date() }
+        }
+        guard let cid = target, safeId(cid) else { LiveGroupCard.noteChanged(); return }
+        goneCids[cid] = Date()
+        if let p = previews["c:" + cid], !p.username.isEmpty { previews["n:" + p.username.lowercased()] = nil }
+        previews["c:" + cid] = nil
+        previewAt[cid] = nil
+        peeks[cid] = nil
+        PreviewDisk.scheduleSave(previewStore, newest: previewAt)
+        LiveGroupCard.noteChanged()
+        // A group I am still in (or a channel I follow) is drawn from the chat itself: its Recent
+        // row stays. Before the chat list's first answer nothing is known, so nothing is dropped.
+        let repo = ConversationsRepository.shared
+        if repo.hasLoaded, !repo.conversations.contains(where: { $0.id == cid }) {
+            RecentSearches.shared.forgetPublicGroup(cid: cid)
+        }
+    }
+
+    /// ⛔ RECENT ASKS AGAIN (2026-12-03). A Recent public group is drawn from what was saved and its
+    /// kept preview can be days old (it lives on disk), so `warm` alone never learns that it went
+    /// private or was deleted. Drawn Recent rows ask the server here, at most once every ten
+    /// minutes per group; a not-found answer removes the row (`noteGone`).
+    @MainActor private static var recheckedAt: [String: Date] = [:]
+    private static let recheckEvery: TimeInterval = 10 * 60
+    @MainActor static func recheck(cid: String) {
+        guard safeId(cid), goneCids[cid] == nil else { return }
+        if let at = previewAt[cid], Date().timeIntervalSince(at) < recheckEvery { return }
+        if let at = recheckedAt[cid], Date().timeIntervalSince(at) < recheckEvery { return }
+        recheckedAt[cid] = Date()
+        Task { _ = await preview(name: nil, cid: cid) }
     }
 
     /// Fetched ahead (search results, Recent), so a tap opens with nothing left to wait for.
@@ -564,8 +630,15 @@ enum GroupNameCheck: Equatable {
             return .found(p)
         } catch {
             let ns = error as NSError
-            if ns.domain == FunctionsErrorDomain, ns.code == FunctionsErrorCode.notFound.rawValue
-                || ns.code == FunctionsErrorCode.permissionDenied.rawValue {
+            // Not found = not public to anybody now (deleted, made private, @name dropped): gone,
+            // in the app's own words (see `noteGone`). Permission denied (banned, closed by
+            // Fariin) keeps the server's words and the group.
+            if ns.domain == FunctionsErrorDomain, ns.code == FunctionsErrorCode.notFound.rawValue {
+                let asked = args["cid"] as? String
+                await MainActor.run { noteGone(cid: asked, name: name) }
+                return .refused(goneText)
+            }
+            if ns.domain == FunctionsErrorDomain, ns.code == FunctionsErrorCode.permissionDenied.rawValue {
                 return .refused(ns.localizedDescription)
             }
             return .failed(NetworkState.shared.isOnline ? "Couldn't connect. Check your connection and try again." : "No internet connection. Try again.")

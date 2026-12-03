@@ -269,6 +269,17 @@ struct ChatSearchOverlay: View {
         persist()
     }
 
+    /// A public group remembered here that the server says is not public any more (deleted, made
+    /// private, its @name dropped; owner 2026-12-03, `GroupDirectory.noteGone`). Only the `.group`
+    /// entry goes: a chat entry is drawn from the live chat list and needs no help.
+    func forgetPublicGroup(cid: String) {
+        syncAccount()
+        let next = entries.filter { !($0.kind == .group && $0.key == cid) }
+        guard next.count != entries.count else { return }
+        entries = next
+        persist()
+    }
+
     /// Everything, at once.
     func clear() {
         syncAccount()
@@ -1258,11 +1269,13 @@ struct ChatSearchPage: View {
                     guard chatRows.insert(e.key).inserted else { continue }
                     m.chats[e.key] = c
                     rows.append(SearchPageRow(kind: .recentChat, key: e.key))
-                } else if let hit = Self.savedGroup(e) {
+                } else if !GroupDirectory.isGone(cid: e.key), let hit = Self.savedGroup(e) {
                     m.groups[e.key] = hit
                     rows.append(SearchPageRow(kind: .publicGroup, key: e.key))
                     let cid = e.key
-                    DispatchQueue.main.async { GroupDirectory.warm(cid: cid) }   // opens at once (2026-10-21)
+                    // Opens at once (2026-10-21); and asks whether it is still public, so one made
+                    // private or deleted leaves Recent (owner 2026-12-03, `GroupDirectory.recheck`).
+                    DispatchQueue.main.async { GroupDirectory.warm(cid: cid); GroupDirectory.recheck(cid: cid) }
                 }
             }
         }
@@ -1387,7 +1400,8 @@ struct ChatSearchPage: View {
         var rows: [SearchPageRow] = []
         for d in candidates {
             guard rows.count < Self.globalMax else { break }
-            guard taken.insert(d.cid).inserted else { continue }
+            // Explore's kept answer can be a minute old: one gone private or deleted since is skipped.
+            guard !GroupDirectory.isGone(cid: d.cid), taken.insert(d.cid).inserted else { continue }
             m.suggestedChannels[d.cid] = d
             rows.append(SearchPageRow(kind: .suggestChannel, key: d.cid))
             // The first few open with nothing to wait for, as Global Search's do.
@@ -1514,12 +1528,15 @@ struct ChatSearchPage: View {
                     m.chats[c.id] = c
                     mark(c)
                     recentRows.append(SearchPageRow(kind: .recentChat, key: c.id))
-                } else if e.kind == .group, !seen.contains(e.key),
+                } else if e.kind == .group, !seen.contains(e.key), !GroupDirectory.isGone(cid: e.key),
                           ChatSearch.peerMatch(query: query, names: [e.title, e.handle]),
                           let hit = Self.savedGroup(e) {
                     m.groups[e.key] = hit
                     seen.insert(e.key)
                     recentRows.append(SearchPageRow(kind: .publicGroup, key: e.key))
+                    // Still public? (owner 2026-12-03, see `GroupDirectory.recheck`.)
+                    let cid = e.key
+                    DispatchQueue.main.async { GroupDirectory.recheck(cid: cid) }
                 }
             case .person:
                 guard !seen.contains(e.key) else { continue }
@@ -1604,7 +1621,10 @@ struct ChatSearchPage: View {
             globalRows.append(SearchPageRow(kind: .person, key: u.id))
         }
         var warmed = 0
-        for g in hits where !g.isMember && !mine.contains(g.cid) && !seen.contains(g.cid) {
+        // A group the server has since said is not public (a tap, Recent's recheck) stays out even
+        // while the page still holds the older answer that listed it (owner 2026-12-03).
+        for g in hits where !g.isMember && !mine.contains(g.cid) && !seen.contains(g.cid)
+            && !GroupDirectory.isGone(cid: g.cid) {
             m.groups[g.cid] = g
             seen.insert(g.cid)
             // The first few public hits are fetched ahead, so a tap opens with nothing to wait for
