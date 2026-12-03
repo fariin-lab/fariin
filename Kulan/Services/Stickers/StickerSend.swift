@@ -291,9 +291,9 @@ enum StickerSend {
         }
         if case .library = plan, ready == nil { plan = .legacy }
 
-        // A video sticker the per-message way: one fresh key, poster + MP4 sealed and uploaded, the
-        // message written once both are up (never `uploading: true`: the finishing write takes only
-        // `imageUrl` + `enc`). A group that keeps its files in the clear gets them in the clear.
+        // A video sticker the per-message way: one fresh key, poster + MP4 sealed and uploaded, then
+        // the message (in two writes, see "READY FILES GO IN THE SECOND WRITE" below). A group that
+        // keeps its files in the clear gets them in the clear.
         if case .videoUpload(let poster, let mp4) = plan {
             ready = try await uploadVideoPerMessage(poster: poster, mp4: mp4, sticker: s, cid: cid,
                                                     mid: msgRef.documentID, members: members, clientId: clientId)
@@ -341,11 +341,22 @@ enum StickerSend {
         case .mine:
             msg["text"] = try await seal(oldBuildMarker)
         }
-        // 2026-12-01: ready files (library, public, re-wrapped, uploaded video): named at once.
+        // ⛔ READY FILES GO IN THE SECOND WRITE (owner 2026-12-03: video stickers into a group with
+        // member send switches failed with a red (!)). Ready files (library, public, re-wrapped,
+        // uploaded video) used to ride the first write. A plain member's send into a group with
+        // `memberSend` set then ran past Firestore's 1,000-expression cap on the create (the file
+        // links plus the video checks plus the send switches) and was refused. So the message is
+        // created as a photo sticker's is: `uploading: true` and no file fields, and the files are
+        // attached by the one-way "finishing an upload" write right after (the rules' sticker
+        // finishing branch checks the same video shapes the create does). Older builds still write
+        // the whole message at once; the create rule is unchanged for them.
+        var finish: [String: Any]?
         if let ready {
-            msg["imageUrl"] = ready.imageUrl
-            if let enc = ready.enc { msg["enc"] = enc.asDict }
-            if let wire = ready.wire { for (k, v) in wire.wire { msg[k] = v } }
+            var f: [String: Any] = ["imageUrl": ready.imageUrl, "uploading": false]
+            if let enc = ready.enc { f["enc"] = enc.asDict }
+            if let wire = ready.wire { for (k, v) in wire.wire { f[k] = v } }
+            msg.removeValue(forKey: "imageUrl")
+            finish = f
         }
 
         if let r = reply {
@@ -363,7 +374,7 @@ enum StickerSend {
         // file is attached by the one-way "finishing an upload" write when the put lands (the rules
         // already take it). My bubble already holds the PNG, so it stops showing a send in
         // progress the moment the message is on the server (`onLanded`).
-        if s.source == .mine, ready == nil { msg["uploading"] = true }
+        if (s.source == .mine && ready == nil) || finish != nil { msg["uploading"] = true }
 
         try await convReady
         try Task.checkCancellation()
@@ -382,9 +393,25 @@ enum StickerSend {
         }
         batch.updateData(FirestorePayload.update(convUpdate, "sticker"), forDocument: convRef)
         try await ChatService.commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId,
-                                                 whole: s.source != .mine || ready != nil)
+                                                 whole: s.source != .mine && finish == nil)
         trace?.mark("commit")
-        if ready != nil { onLanded?(); return }   // nothing left to attach
+        if let finish {
+            // The files are already up: attach them now. This message's own chat files (named after
+            // it) go with a cancel; a library or public file is shared and never does.
+            let mid = msgRef.documentID
+            let own = [ready?.imageUrl, ready?.wire?.videoUrl].compactMap { $0 }.filter { $0.contains(mid) }
+            do {
+                try await ChatService.takeDownIfCancelled(cid: cid, messageId: mid, clientId: clientId, landed: own)
+                try await msgRef.updateData(finish)
+                SendCancel.delivered(clientId)
+                onLanded?()
+            } catch {
+                // Without its files the message would stay an empty sticker on every phone (as above).
+                try? await msgRef.delete()
+                throw error
+            }
+            return
+        }
         guard s.source == .mine else { return }
         onLanded?()
         do {
