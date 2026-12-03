@@ -87,12 +87,6 @@ final class BubbleQuoteView: UIView {
         return v
     }
 
-    /// News Compact rows (owner pick 5, 2026-12-03): no fill, only a thin grey line on the left.
-    func usePlainLine() {
-        backing.backgroundColor = .clear
-        accent.backgroundColor = .separator
-    }
-
     func apply(_ plan: QuoteInnerPlan) {
         backing.frame = bounds
         accent.frame = plan.accent
