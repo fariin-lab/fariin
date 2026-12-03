@@ -84,6 +84,10 @@ struct GroupInfoView: View {
     /// does not appear late and push Members down. 0 = never had media, nothing is drawn.
     @State private var mediaHint = 0
     @State private var showAllMedia = false
+    /// A channel's articles, loaded here so All Media opens with its Articles tab already known
+    /// (owner 2026-12-03: the Articles and Drafts rows moved into All Media as a tab). nil = not a
+    /// channel, or articles are off for it.
+    @State private var channelArticles: ChannelArticlesModel?
     @State private var viewerImage: Message?
     @State private var viewerVideo: Message?
     @State private var showCall = false
@@ -431,7 +435,7 @@ struct GroupInfoView: View {
                 }
             }
             .navigationDestination(isPresented: $showAllMedia) {
-                MediaGalleryView(cid: cid, title: title, photoUrl: conv?.avatarUrl)
+                MediaGalleryView(cid: cid, title: title, photoUrl: conv?.avatarUrl, articles: channelArticles)
             }
             .navigationDestination(isPresented: $showSounds) { SoundsNotificationsView(cid: cid) }
             .navigationDestination(isPresented: $showSettings) { GroupSettingsView(cid: cid) }
@@ -498,6 +502,22 @@ struct GroupInfoView: View {
             .onChange(of: showStorage) { _, open in if !open { Task { await loadMediaFigures() } } }
             // The member order, sorted again only when the members, admins or names change.
             .onChange(of: membersKey, initial: true) { _, _ in sortedIds = GroupMembers.sorted(conv, me: me) }
+            // A channel's articles for the All Media tab: again once the channel itself is known.
+            .task(id: isChannel) { await loadChannelArticles() }
+    }
+
+    /// The All Media Articles tab's list (`ChannelArticlesModel`), for a channel with articles on.
+    @MainActor private func loadChannelArticles() async {
+        guard let conv, conv.isChannel, ArticleFeature.writerOn(cid: conv.id) else { return }
+        let model = channelArticles ?? ChannelArticlesModel(conv: conv)
+        model.conv = conv
+        if channelArticles == nil { channelArticles = model }
+        await model.reload(me: me)
+    }
+
+    /// The All Media card: media, or (a channel) articles even before any media is posted.
+    private var showsMediaCard: Bool {
+        !media.isEmpty || mediaHint > 0 || channelArticles?.hasContent(me: me) == true
     }
 
     private func loadShareCode() async {
@@ -614,7 +634,7 @@ struct GroupInfoView: View {
             // storage rows with Muted, what kind of channel it is, then Unfollow / Report.
             aboutCard
             followerStorageCard
-            if !media.isEmpty || mediaHint > 0 {
+            if showsMediaCard {
                 ProfileMediaCard(cid: cid, media: media, hint: mediaHint, cardColor: cardColor,
                                  onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
                                  onSeeAll: { showAllMedia = true })
@@ -760,7 +780,7 @@ struct GroupInfoView: View {
         settingsCard
         // The bubble cloud is the admin panel's call (config/features memberCloud), live.
         if Flags.memberCloud(for: cid), !membersHidden, !isChannel { memberCloudCard }
-        if !media.isEmpty || mediaHint > 0 {
+        if showsMediaCard {
             ProfileMediaCard(cid: cid, media: media, hint: mediaHint, cardColor: cardColor,
                              onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
                              onSeeAll: { showAllMedia = true })
@@ -1420,11 +1440,9 @@ struct GroupInfoView: View {
             rowDivider
             ProfileInfoRow(title: "Storage Used", icon: "internaldrive",
                            value: storage.map { Self.bytes($0.total) } ?? "", badge: "groupInfo.storage") { showStorage = true }
-            // A channel's articles (SPEC 4.3.2): "Articles" for everyone, "Drafts (n)" for its admins,
-            // while articles are on for it. Each row brings its own divider.
-            if let conv, conv.isChannel {
-                ArticleChannelInfoRows(conv: conv, me: me, separator: palette.map { Color(uiColor: $0.separator) })
-            }
+            // ⛔ NO ARTICLES OR DRAFTS ROWS HERE (owner 2026-12-03, "remove those ones"): a channel's
+            // articles are the Articles tab of All Media, with "Drafts (n)" at its top for admins
+            // (`ArticleGalleryPage`).
             // No Chat Bubble row (owner 2026-11-07, "remove profile this card"): styles are picked in
             // Settings > Appearance, the long-press menu and the wallpaper sheet. Not on a channel
             // (its posts are never styled).

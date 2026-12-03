@@ -45,9 +45,12 @@ struct MediaGalleryView: View {
     /// opened this gallery has no chat for `cid` underneath (a profile from Calls, a story, a group
     /// member...). nil: the `.goToMessage` post, for the chat this gallery sits on.
     var onGoToChat: ((String) -> Void)? = nil
+    /// A channel's articles (owner 2026-12-03): the Articles tab, last in the bar, shown only while
+    /// `ChannelArticlesModel.showsTab` holds. nil everywhere but a channel's info page.
+    let articles: ChannelArticlesModel?
 
     enum Tab: Hashable, CaseIterable {
-        case media, files, voice, links, gifs
+        case media, files, voice, links, gifs, articles
         var label: String {
             switch self {
             case .media: return "Media"
@@ -55,8 +58,16 @@ struct MediaGalleryView: View {
             case .voice: return "Voice"
             case .links: return "Links"
             case .gifs:  return "GIFs"
+            case .articles: return "Articles"
             }
         }
+    }
+
+    /// The tabs in the bar and the pager: Articles only for a channel that has some (or that I can
+    /// write in). A chat or a channel without articles gets the five tabs it always had.
+    private var shownTabs: [Tab] {
+        let withArticles = articles?.showsTab(me: AuthService.shared.uid ?? "") ?? false
+        return Tab.allCases.filter { $0 != .articles || withArticles }
     }
     enum MediaFilter: Hashable { case all, photos, videos }
 
@@ -205,8 +216,9 @@ struct MediaGalleryView: View {
     /// it in `.task` came one frame late: the first frame was already the loading state, and that
     /// frame is the flash the owner saw on reopen. `derived` is built here too, for the same reason.
     init(cid: String, title: String, photoUrl: String?, isGroup: Bool? = nil,
-         onGoToChat: ((String) -> Void)? = nil) {
+         onGoToChat: ((String) -> Void)? = nil, articles: ChannelArticlesModel? = nil) {
         self.cid = cid
+        self.articles = articles
         self.title = title
         self.photoUrl = photoUrl
         self.groupHint = isGroup
@@ -346,6 +358,9 @@ struct MediaGalleryView: View {
         case .voice: return n(voiceItems.count, "voice message")
         case .links: return n(linkItems.count, "link")
         case .gifs:  return n(gifItems.count, "GIF")
+        case .articles:
+            let c = articles?.rows.count ?? 0
+            return (articles?.reachedEnd ?? true) ? n(c, "article") : "\(c)+ articles"
         }
     }
 
@@ -533,9 +548,10 @@ struct MediaGalleryView: View {
     // Apple's segmented control, the same one the Calls page uses for All / Missed (owner's order,
     // 2026-08-03). See MediaTabBar for why it cannot be both that and Liquid Glass on a page.
     private var tabBar: some View {
-        LiveTabBar(titles: Tab.allCases.map(\.label),
-                   selection: Binding(get: { Tab.allCases.firstIndex(of: tab) ?? 0 },
-                                      set: { tab = Tab.allCases[$0] }),
+        let tabs = shownTabs
+        return LiveTabBar(titles: tabs.map(\.label),
+                   selection: Binding(get: { tabs.firstIndex(of: tab) ?? 0 },
+                                      set: { if tabs.indices.contains($0) { tab = tabs[$0] } }),
                    // The pager's own live offset. See `content` for why the bar cannot get this
                    // from `selection`.
                    progress: tabProgress)
@@ -609,7 +625,7 @@ struct MediaGalleryView: View {
             // ScrollView whose rows are a LazyVStack, so what gets built here is five empty shells,
             // not five lists of content. The rows still arrive lazily, per page, as they always did.
             HStack(spacing: 0) {
-                ForEach(Tab.allCases, id: \.self) { t in
+                ForEach(shownTabs, id: \.self) { t in
                     page(t)
                         .containerRelativeFrame(.horizontal)
                         .id(t)
@@ -641,6 +657,8 @@ struct MediaGalleryView: View {
         case .voice: voiceList
         case .links: linksList
         case .gifs:  grid(gifItems, sections: derived.gifSections, emptyIcon: "square.stack.3d.up", emptyText: "No GIFs")
+        case .articles:
+            if let articles { ArticleGalleryPage(model: articles, me: AuthService.shared.uid ?? "") }
         }
     }
 
@@ -804,6 +822,7 @@ struct MediaGalleryView: View {
         case .voice: return voiceItems
         case .links: return linkItems
         case .files: return fileItems
+        case .articles: return []   // articles are not messages: no Select on this tab
         }
     }
     private func filterButton(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
