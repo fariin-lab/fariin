@@ -338,11 +338,20 @@ struct NewsToast: Identifiable, Equatable {
             let base = self.reloadStash ?? self.core
             let r = self.merged(base, page, refresh: false)
             if self.reloadStash != nil { self.reloadStash = r.items } else { self.core = r.items }
-            self.exhausted = r.added == 0 || page.exhausted
+            // A page whose posts were all dropped here (hidden channels, Not Interested, repeats) is
+            // not the end while the server says it has more: ask again, up to `emptyPagesMax` in a row.
+            let askAgain = r.added == 0 && !page.exhausted && self.emptyPages < NewsForYouStore.emptyPagesMax
+            self.emptyPages = r.added > 0 || page.exhausted ? 0 : (askAgain ? self.emptyPages + 1 : 0)
+            self.exhausted = page.exhausted || (r.added == 0 && !askAgain)
             self.saveCache()
             self.publish()
+            if askAgain { self.loadMore() }
         }
     }
+
+    static let emptyPagesMax = 3
+    /// Load-more pages in a row that added no rows although the server had more.
+    @ObservationIgnored private var emptyPages = 0
 
     /// Refresh (open / pull / reload). With no posts it is the first load. The answer says how many
     /// new posts came; a pull that finds none shows "No new posts right now".
