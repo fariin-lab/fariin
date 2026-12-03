@@ -718,7 +718,7 @@ struct PublicJoinBar: View {
                 // ⛔ A CHANNEL: THREE BUTTONS (owner 2026-12-03, `ChannelViewerBar`): "add chat" left
                 // (the same follow), Follow in the centre, Search right.
                 HStack(spacing: ChannelViewerBar.spacing) {
-                    Button(action: join) { ChannelViewerBar.round(symbol: ChannelViewerBar.addIcon) }
+                    Button(action: join) { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
                         .buttonStyle(.plain)
                         .disabled(!enabled)
                         .opacity(enabled ? 1 : 0.45)

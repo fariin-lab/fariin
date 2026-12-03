@@ -107,11 +107,11 @@ struct ChannelFollowerBar: View {
                     undo.start(cid: conv.id, title: conv.title, kind: .newsUnfollow)
                 }
             } label: {
-                ChannelViewerBar.round(symbol: ChannelViewerBar.chatIcon)
+                ChannelViewerBar.round(asset: ChannelViewerBar.chatIcon)
             }
             .accessibilityLabel("Chat options")
         } else {
-            Button { follow() } label: { ChannelViewerBar.round(symbol: ChannelViewerBar.addIcon) }
+            Button { follow() } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
                 .buttonStyle(.plain)
                 .disabled(joined)
                 .accessibilityLabel("Add to Chats")

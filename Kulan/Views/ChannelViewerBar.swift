@@ -12,17 +12,11 @@ enum ChannelViewerBar {
     static let side: CGFloat = 46
     static let spacing: CGFloat = 10
 
-    /// "Add to Chats" (not followed, or News only).
-    static let addIcon = "doc.badge.plus"
+    /// "Add to Chats" (not followed, or News only): our chat bubble with a plus, drawn in the
+    /// `ic_chat_outline` style (no system symbols, owner).
+    static let addIcon = "ic_chat_add"
     /// In Chats already: the chat's choices (Archive, Move to News, Remove from Chats).
-    static let chatIcon = "doc.badge.ellipsis"
-
-    /// A round glass button face with an SF Symbol.
-    @MainActor static func round(symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 19, weight: .medium))
-            .modifier(ChannelRoundGlass())
-    }
+    static let chatIcon = "ic_chat_more"
 
     /// A round glass button face with one of our template icons.
     @MainActor static func round(asset: String) -> some View {

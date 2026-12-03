@@ -133,7 +133,7 @@ struct NewsChannelBar: View {
     @ViewBuilder private func leftButton(_ label: NewsBarLabel, _ f: NewsBarFacts) -> some View {
         switch label {
         case .addToNews, .legacy:
-            Button { follow(f) } label: { ChannelViewerBar.round(symbol: ChannelViewerBar.addIcon) }
+            Button { follow(f) } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
                 .buttonStyle(.plain)
                 .disabled(state.isBusy)
                 .accessibilityLabel("Add to Chats")
@@ -142,7 +142,7 @@ struct NewsChannelBar: View {
                 Button("Add to Chats") { addToChats() }
                 Button("Remove from News", role: .destructive) { removeFromNews() }
             } label: {
-                ChannelViewerBar.round(symbol: ChannelViewerBar.addIcon)
+                ChannelViewerBar.round(asset: ChannelViewerBar.addIcon)
             } primaryAction: {
                 addToChats()
             }
@@ -150,7 +150,7 @@ struct NewsChannelBar: View {
             .accessibilityLabel("Add to Chats")
             .accessibilityHint("Press and hold for more choices")
         case .addedToChats:
-            Menu { chatsMenu(f) } label: { ChannelViewerBar.round(symbol: ChannelViewerBar.chatIcon) }
+            Menu { chatsMenu(f) } label: { ChannelViewerBar.round(asset: ChannelViewerBar.chatIcon) }
                 .disabled(state.isBusy)
                 .accessibilityLabel("Chat options")
         }
