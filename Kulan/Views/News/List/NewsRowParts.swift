@@ -305,6 +305,46 @@ final class NewsArticleCardView: UIView {
     }
 }
 
+// MARK: - Sticker (owner's sticker design 2, 2026-12-03)
+
+/// A sticker post's sticker in a Full row: the chat's own sticker view (`RowStickerView`: the pack's
+/// copy, the public copy or the sealed file, cached and decoded the same way), no box, no
+/// background. A video sticker shows its still poster with the chat's 22% continuous corners; the
+/// feed does not play it. Takes no touches.
+final class NewsStickerView: UIView {
+    private let art = RowStickerView(frame: .zero)
+    private var isVideo = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        layer.cornerCurve = .continuous
+        addSubview(art)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ s: NewsSticker, cid: String, mid: String) {
+        isVideo = s.video
+        clipsToBounds = s.video
+        art.configure(s.art, url: s.url, enc: s.enc, cid: cid, mid: mid, localData: nil, video: nil)
+        setNeedsLayout()
+    }
+
+    func reset() {
+        art.reset()
+        isVideo = false
+        clipsToBounds = false
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        art.frame = bounds
+        layer.cornerRadius = isVideo ? min(bounds.width, bounds.height) * VideoStickerSpec.cornerFraction : 0
+    }
+}
+
 // MARK: - Copy protection (SPEC 8.5 [M34])
 
 /// Keeps a row out of screenshots and recordings when its channel has No Screenshots on: the row's

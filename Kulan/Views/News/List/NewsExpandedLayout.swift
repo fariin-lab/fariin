@@ -161,6 +161,9 @@ enum NewsExpandedMetrics {
     static let articleCorner: CGFloat = 16
     static let articleInset: CGFloat = 12
     static let articleTitleLines = 2
+    /// A sticker post (owner's sticker design 2, 2026-12-03): the sticker itself, 160 x 160, aspect
+    /// fit, no box, where the text would be, at the column's left.
+    static let stickerSide: CGFloat = 160
     static let bottomInset: CGFloat = 18
     /// The channel line: the name, " · 2h" 5 pt after it, the views on the right at least 6 pt away.
     static let metaGap: CGFloat = 6
@@ -230,10 +233,11 @@ enum NewsExpandedMetrics {
     /// Every part's frame in row coordinates. `textLines` is the full text's line count (0 = no text
     /// block); `summary` draws one 20 pt summary line instead of the text. `reply` / `quote`: the
     /// heights of the reply box under the text and the quoted post's card under the photos (2026-12-03),
-    /// 0 for none. `card`: the card's height (`cardBoxHeight`); nil = the 56 pt card.
+    /// 0 for none. `card`: the card's height (`cardBoxHeight`); nil = the 56 pt card. `sticker`: the
+    /// sticker's side (`stickerSide`), 0 for none.
     static func layout(width: CGFloat, forwarded: Bool, textLines: Int, summary: Bool, expanded: Bool,
                        pitch: CGFloat, media: [CGSize], hasCard: Bool, reply: CGFloat = 0,
-                       quote: CGFloat = 0, card: CGFloat? = nil) -> NewsExpandedLayout {
+                       quote: CGFloat = 0, card: CGFloat? = nil, sticker: CGFloat = 0) -> NewsExpandedLayout {
         var l = NewsExpandedLayout()
         let col = columnWidth(width)
         l.channelLine = CGRect(x: column, y: channelLineY, width: col, height: channelLineHeight)
@@ -270,6 +274,13 @@ enum NewsExpandedMetrics {
             if above { y += galleryGap }
             l.reply = CGRect(x: column, y: y, width: col, height: reply)
             y += reply
+            above = true
+        }
+        if sticker > 0 {
+            if above { y += mediaGap }
+            let side = min(sticker, col)
+            l.sticker = CGRect(x: column, y: y, width: side, height: side)
+            y += side
             above = true
         }
         if !media.isEmpty {
@@ -327,6 +338,8 @@ struct NewsExpandedLayout: Equatable {
     /// The reply box above the text and the quoted post's card under it (2026-12-03).
     var reply: CGRect?
     var quote: CGRect?
+    /// A sticker post's sticker (2026-12-03).
+    var sticker: CGRect?
 }
 
 /// Gallery item sizes (SPEC 8.3; one photo per the owner's "Full" picture 2026-12-03). One item: the

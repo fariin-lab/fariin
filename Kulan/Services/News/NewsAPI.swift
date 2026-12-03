@@ -226,6 +226,8 @@ enum NewsWire {
             if out.forwardRef != nil { out.forwardPhoto = forwardPhoto(d["fwp"]) }
         }
         if let rp = d["rp"] as? [String: Any] { out.replyText = NewsReplyText.clean(string(rp["x"])) }
+        // A sticker's art (`st`, 2026-12-03); older servers send none and the row says "Sticker".
+        if type == .sticker, let st = d["st"] as? [String: Any] { out.sticker = NewsSticker(wire: st) }
         return out
     }
 

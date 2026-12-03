@@ -654,6 +654,48 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(withText.height, 159)
     }
 
+    /// A sticker post (owner's sticker design 2, 2026-12-03): 160 x 160 where the text would be.
+    func testExpandedStickerRow() {
+        let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                           expanded: false, pitch: 22, media: [], hasCard: false,
+                                           sticker: NewsExpandedMetrics.stickerSide)
+        XCTAssertEqual(l.sticker, CGRect(x: 68, y: 25, width: 160, height: 160))
+        XCTAssertNil(l.text)
+        XCTAssertEqual(l.height, 203)
+        // Under a reply strip: 12 pt below it.
+        let r = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                           expanded: false, pitch: 22, media: [], hasCard: false, reply: 44,
+                                           sticker: 160)
+        XCTAssertEqual(r.sticker, CGRect(x: 68, y: 81, width: 160, height: 160))
+        XCTAssertEqual(r.height, 259)
+        // A column narrower than 160 keeps it square inside the column.
+        let narrow = NewsExpandedMetrics.layout(width: 200, forwarded: false, textLines: 0, summary: false,
+                                                expanded: false, pitch: 22, media: [], hasCard: false, sticker: 160)
+        XCTAssertEqual(narrow.sticker, CGRect(x: 68, y: 25, width: 116, height: 116))
+        XCTAssertNil(NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                                expanded: false, pitch: 22, media: [], hasCard: false).sticker)
+    }
+
+    func testNewsStickerFromMessageAndWire() {
+        let s = NewsSticker(message: ["stickerPack": "topi", "stickerId": "topi_05", "emoji": "x",
+                                     "animated": true, "imageUrl": "https://x/y.png"])
+        XCTAssertEqual(s?.pack, "topi")
+        XCTAssertEqual(s?.id, "topi_05")
+        XCTAssertEqual(s?.animated, true)
+        XCTAssertEqual(s?.video, false)
+        XCTAssertEqual(s?.url, "https://x/y.png")
+        XCTAssertEqual(s?.art.source, .bundled)
+        XCTAssertEqual(NewsSticker(message: ["stickerPack": "mine", "stickerId": "a"])?.art.source, .mine)
+        XCTAssertNil(NewsSticker(message: ["stickerPack": "topi"]))
+        XCTAssertNil(NewsSticker(message: ["stickerPack": "", "stickerId": "a"]))
+        let w = NewsSticker(wire: ["p": "pub", "i": "abc", "vid": true, "a": true, "u": "https://s/p.png"])
+        XCTAssertEqual(w?.video, true)
+        XCTAssertEqual(w?.animated, false)
+        XCTAssertEqual(w?.art.sha, "abc")
+        XCTAssertEqual(w?.art.isVideo, true)
+        XCTAssertNil(NewsSticker(wire: ["p": "pub"]))
+    }
+
     func testArticleCardLabel() {
         XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: 4), "Article \u{00B7} 4 min read")
         XCTAssertEqual(NewsExpandedMetrics.articleLabel(mins: nil), "Article")

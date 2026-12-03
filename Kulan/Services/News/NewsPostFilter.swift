@@ -264,6 +264,7 @@ enum NewsPostBuilder {
             if post.forwardRef != nil { post.forwardPhoto = NewsWire.forwardPhoto(f.photo) }
         }
         post.replyText = reply(d["replyTo"])
+        if type == .sticker { post.sticker = NewsSticker(message: d) }
         return post
     }
 

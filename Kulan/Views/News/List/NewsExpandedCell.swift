@@ -36,6 +36,9 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private let card = NewsCardView()
     /// An article post's card (owner's design 5, 2026-12-03): the cover with the title on it.
     private let articleCard = NewsArticleCardView()
+    /// A sticker post's sticker (owner's sticker design 2, 2026-12-03). Takes no touches: a tap on
+    /// it opens the post like the rest of the row.
+    private let stickerView = NewsStickerView()
     private let separator = UIView()
     /// The quoted post's card under the text and the reply box above it (2026-12-03).
     private let quoteCard = NewsQuoteCardView()
@@ -166,6 +169,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         articleCard.onTap = { [weak self] in self?.onCard?() }
         articleCard.isHidden = true
         root.addSubview(articleCard)
+        stickerView.isHidden = true
+        root.addSubview(stickerView)
 
         separator.backgroundColor = .separator
         separator.isUserInteractionEnabled = false
@@ -318,6 +323,14 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             articleCard.isHidden = true
         }
 
+        if let s = post.sticker, shape.sticker != nil {
+            stickerView.configure(s, cid: post.channel.cid, mid: post.pos.mid)
+            stickerView.isHidden = false
+        } else if !stickerView.isHidden {
+            stickerView.reset()
+            stickerView.isHidden = true
+        }
+
         updateAccessibility()
         setNeedsLayout()
     }
@@ -407,7 +420,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     func channelHitRect(reachAbove: CGFloat) -> CGRect? {
         guard post != nil, !nameLabel.isHidden, nameLabel.bounds.width > 0 else { return nil }
         let name = nameLabel.frame   // in `root`
-        let under = [shape.forward, shape.reply, shape.text, shape.showMore, shape.gallery, shape.card, shape.quote]
+        let under = [shape.forward, shape.reply, shape.text, shape.showMore, shape.gallery, shape.card, shape.quote,
+                     shape.sticker]
             .compactMap { $0?.minY }.filter { $0 >= name.midY }.min() ?? root.bounds.height
         let bottom = max(name.maxY, under)
         let top = max(-max(0, reachAbove), min(name.minY, bottom - 44))
@@ -619,6 +633,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             card.frame = c
             articleCard.frame = c
         }
+        if let s = shape.sticker { stickerView.frame = s }
         if let r = shape.reply { replyStrip.frame = r }
         if let q = shape.quote { quoteCard.frame = q }
 
