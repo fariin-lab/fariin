@@ -30,7 +30,11 @@ enum NewsRoute: Hashable {
         if let mine {
             return .followed(ChatTarget(id: cid, name: mine.title, photo: mine.avatarUrl ?? photo), mid: mid)
         }
-        if ChannelFollows.shared.followsNow(cid) {
+        // ⛔ A NEWS-ONLY FOLLOW IS A FOLLOW (owner 2026-12-03, build 1304): a channel added to News
+        // is in neither list above while News is on, so it went to the guest page, whose server
+        // answer ("member") swapped a NEW chat in 0.6 s later, and that one opened at the newest:
+        // the tap landed on the post, then jumped to the bottom. Its chat straight away, no swap.
+        if ChannelFollows.shared.followsNow(cid) || ChannelFollows.shared.entry(cid) != nil {
             return .followed(ChatTarget(id: cid, name: post.channel.title, photo: photo), mid: mid)
         }
         return .publicChannel(PublicGroupTarget(cid: cid, name: nil, title: post.channel.title, photo: photo,

@@ -575,6 +575,13 @@ struct PublicGroupSheet: View {
         // would swap the chat in over Explore after the page had closed (owner 2026-11-21).
         guard !LeaveGroupUndo.shared.hiddenIds.contains(p.cid) else { return }
         AppRouter.shared.pendingPublicGroup = nil
+        // The member's chat that replaces this page lands on the post this page was opened at
+        // (owner 2026-12-03, build 1304: a News post opened here on the post, then the swapped-in
+        // chat jumped to the newest). The first ThreadView already spent the id; hand it again.
+        // `openInStack` always builds the new chat. The router does not when that chat is already
+        // claimed as the open one (`GroupDirectory.openChat`), and an unspent id would steer the
+        // next chat opened, so it is armed there only when a chat will be built.
+        if openInStack != nil || AppRouter.shared.activeChatId != p.cid { armFocus() }
         if let openInStack { openInStack(ChatTarget(id: p.cid, name: p.title, photo: p.photoUrl)); return }
         // Pushed on the Chats path, the router swaps THIS page for the chat and keeps the pages under
         // it (audit N3; it used to replace the whole stack, so Back lost the chat you came from).
