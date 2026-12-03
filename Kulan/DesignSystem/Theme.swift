@@ -315,21 +315,23 @@ enum AvatarPalette {
     }
 
     /// The same picture with its light and dark versions in one image asset, so an image view
-    /// follows the appearance by itself. Cached per size.
-    static func channelPlaceholder(size: CGFloat) -> UIImage? {
+    /// follows the appearance by itself. Cached per size, for the app's life (a few sizes only).
+    /// The ASSET is kept too: an image only holds its run-time `UIImageAsset` weakly, and once the
+    /// asset is gone the image stops switching and stays light in Dark Mode.
+    @MainActor static func channelPlaceholder(size: CGFloat) -> UIImage? {
         guard size > 0 else { return nil }
-        let key = "\(size)" as NSString
-        if let hit = channelCache.object(forKey: key) { return hit }
+        let key = "\(size)"
+        if let hit = channelPlaceholders[key] { return hit.image }
         let asset = UIImageAsset()
         let light = UITraitCollection(userInterfaceStyle: .light)
         let dark = UITraitCollection(userInterfaceStyle: .dark)
         asset.register(channelPlaceholderImage(size: size, dark: false), with: light)
         asset.register(channelPlaceholderImage(size: size, dark: true), with: dark)
         let img = asset.image(with: light)
-        channelCache.setObject(img, forKey: key)
+        channelPlaceholders[key] = (asset, img)
         return img
     }
-    private static let channelCache = NSCache<NSString, UIImage>()
+    @MainActor private static var channelPlaceholders: [String: (asset: UIImageAsset, image: UIImage)] = [:]
 }
 
 extension View {
