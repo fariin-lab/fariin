@@ -23,12 +23,18 @@ final class ArticlePickerBridge: NSObject, PHPickerViewControllerDelegate, UIIma
         let providers = results.map(\.itemProvider)
         guard !providers.isEmpty else { return }
         let done = onPicked
+        // All at once, not one after another (owner 2026-12-03: pictures took long to appear). A
+        // picture still in iCloud downloads while the others are read; the order chosen is kept.
         Task { @MainActor in
-            var out: [Data] = []
-            for p in providers {
-                if let d = await Self.load(p) { out.append(d) }
+            let loaded = await withTaskGroup(of: (Int, Data?).self) { group -> [Data?] in
+                for (i, p) in providers.enumerated() {
+                    group.addTask { (i, await Self.load(p)) }
+                }
+                var slots = [Data?](repeating: nil, count: providers.count)
+                for await (i, d) in group { slots[i] = d }
+                return slots
             }
-            done(out)
+            done(loaded.compactMap { $0 })
         }
     }
 
@@ -44,8 +50,32 @@ final class ArticlePickerBridge: NSObject, PHPickerViewControllerDelegate, UIIma
     func imagePickerController(_ picker: UIImagePickerController,
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         picker.dismiss(animated: true)
-        guard let data = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.95) else { return }
-        onPicked([data])
+        guard let photo = info[.originalImage] as? UIImage else { return }
+        let done = onPicked
+        // Off the main thread, and made small first: encoding the full camera frame at 0.95 here
+        // froze the screen for most of a second, and `prepare` threw most of those pixels away.
+        Task { @MainActor in
+            let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                Self.cameraJPEG(photo)
+            }.value
+            if let data { done([data]) }
+        }
+    }
+
+    /// The camera frame drawn upright at the upload size, as JPEG (still re-encoded by `prepare`).
+    private static func cameraJPEG(_ photo: UIImage) -> Data? {
+        let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+        let longSide = max(px.width, px.height)
+        guard longSide > 0 else { return nil }
+        let f = min(1, CGFloat(ArticleMedia.maxPixel) / longSide)
+        let size = CGSize(width: max(1, (px.width * f).rounded()), height: max(1, (px.height * f).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let upright = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            photo.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return upright.jpegData(compressionQuality: 0.95)
     }
 
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -212,11 +242,26 @@ extension ArticleEditorController {
         }
     }
 
-    /// ImageIO decode at 2,560 px, JPEG 0.82 (PNG only with real transparency), metadata dropped.
+    /// ImageIO decode at `ArticleMedia.maxPixel`, JPEG (PNG only with real transparency), metadata
+    /// dropped. Three at a time (was one after another), in the order given; three bounds the memory
+    /// of the decoded bitmaps when ten pictures are picked.
     static func prepare(_ datas: [Data]) async -> [ArticlePreparedPicture] {
-        await Task.detached(priority: .userInitiated) {
-            datas.compactMap { try? ArticleMedia.prepare($0) }
-        }.value
+        await withTaskGroup(of: (Int, ArticlePreparedPicture?).self) { group -> [ArticlePreparedPicture] in
+            var slots = [ArticlePreparedPicture?](repeating: nil, count: datas.count)
+            var next = 0
+            func add() {
+                guard next < datas.count else { return }
+                let i = next, data = datas[i]
+                next += 1
+                group.addTask(priority: .userInitiated) { (i, try? ArticleMedia.prepare(data)) }
+            }
+            for _ in 0..<min(3, datas.count) { add() }
+            while let done = await group.next() {
+                slots[done.0] = done.1
+                add()
+            }
+            return slots.compactMap { $0 }
+        }
     }
 
     private func insertPrepared(_ pictures: [ArticlePreparedPicture], replacing: String?, at caret: ArticleCaret?, failedCount: Int) {
@@ -584,7 +629,7 @@ extension ArticleEditorController {
     // MARK: - Publish / Update (4.3.10)
 
     func publishTapped() {
-        if let why = publishBlocker() {
+        if let why = publishBlocker(waitForUploads: true) {
             island.shakePublish()
             Haptics.notify(.error)
             showTip(why)
@@ -612,8 +657,10 @@ extension ArticleEditorController {
                                         showCoverNudge: d.cover == nil && !coverNudgeShown)
         coverNudgeShown = true
         model.followers = context.followers
-        model.blocker = publishBlocker()
-        model.checkBlocker = { [weak self] in self?.publishBlocker() }
+        model.blocker = publishBlocker(waitForUploads: true)
+        model.checkBlocker = { [weak self] in self?.publishBlocker(waitForUploads: true) }
+        model.uploading = session.picturesWaiting
+        model.checkUploading = { [weak self] in self?.session.picturesWaiting ?? 0 }
         model.coverTint = ArticleColor.hex(d.cover?.tint)
         model.coverFocus = d.cover?.focus ?? CGPoint(x: 0.5, y: 0.5)
         if let k = d.cover?.k {
@@ -623,7 +670,10 @@ extension ArticleEditorController {
             }
         }
         model.onPublish = { [weak self] in self?.runPublish() }
-        model.onCancel = { [weak self] in self?.publishHost?.dismiss(animated: true) }
+        model.onCancel = { [weak self, weak model] in
+            model?.waitCancelled = true   // stops a publish still waiting for pictures
+            self?.publishHost?.dismiss(animated: true)
+        }
         model.onShow = { [weak self] id in
             self?.dismiss(animated: true) { self?.jump(to: id) }
         }
@@ -659,7 +709,7 @@ extension ArticleEditorController {
         guard let model = publishModel, !model.publishing else { return }
         // Something changed since the sheet opened (offline, a picture failed): grey the button and
         // show the reason instead of sending.
-        if let why = publishBlocker() {
+        if let why = publishBlocker(waitForUploads: true) {
             Haptics.notify(.error)
             model.blocker = why
             return
@@ -670,7 +720,53 @@ extension ArticleEditorController {
         model.publishing = true
         model.errorText = nil
         model.errorBlockId = nil
+        model.waitCancelled = false
         publishHost?.isModalInPresentation = true
+        // Pictures still going up: Publish waits for them on the button ("Uploading 1 of 2") instead
+        // of refusing the tap (owner 2026-12-03). Cancel stops the wait; the uploads carry on.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let why = await self.waitForUploads(model) {
+                model.publishing = false
+                model.uploadNote = nil
+                self.publishHost?.isModalInPresentation = false
+                if !model.waitCancelled {
+                    Haptics.notify(.error)
+                    model.blocker = why
+                }
+                return
+            }
+            model.uploadNote = nil
+            // The landed pictures' references are in the editor's model now: hand it over again.
+            self.session.setDoc(self.doc.makeDoc())
+            self.sendPublish(model)
+        }
+    }
+
+    /// Waits until every picture in the text has landed and the server draft exists. nil = go on;
+    /// otherwise the reason to show ("" when the writer cancelled).
+    private func waitForUploads(_ model: ArticlePublishModel) async -> String? {
+        let total = session.picturesWaiting
+        var draftTicks = 0
+        while session.picturesWaiting > 0 || session.aid == nil {
+            if model.waitCancelled || closing { return "" }
+            if let why = publishBlocker(waitForUploads: true) { return why }
+            let left = session.picturesWaiting
+            if left > 0 {
+                let all = max(total, left)
+                model.uploadNote = all == 1 ? "Uploading picture" : "Uploading \(all - left + 1) of \(all)"
+            } else {
+                // A new draft's first server save is still on its way (it names the pictures' folder).
+                draftTicks += 1
+                if draftTicks > 75 { return "Still saving. Try again in a moment." }
+                model.uploadNote = "Saving..."   // non-nil keeps Cancel usable while it waits
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return nil
+    }
+
+    private func sendPublish(_ model: ArticlePublishModel) {
         let isEdit = session.mode == .edit
         let force = forceNextUpdate
         let aid = session.aid

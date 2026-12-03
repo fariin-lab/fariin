@@ -744,9 +744,11 @@ struct ArticleEditorContext {
         let failed = Set(session.picturesFailed)
         for row in rows.values {
             guard let v = row.content as? ArticleImageSegment else { continue }
+            v.badge.progressId = v.image.localKey.map { "article-\($0)" }
             v.setUpload(state(forKey: v.image.localKey, failed: failed))
         }
         if let v = coverRow?.content as? ArticleCoverSegment {
+            v.badge.progressId = v.cover.localKey.map { "article-\($0)" }
             v.setUpload(state(forKey: v.cover.localKey, failed: failed))
         }
     }
@@ -930,7 +932,7 @@ struct ArticleEditorContext {
         }
 
         var s = island.state
-        s.publishActive = publishBlocker() == nil
+        s.publishActive = publishBlocker(waitForUploads: true) == nil
         s.isUpdate = session.mode == .edit
         s.keyboardShown = keyboardShown
         s.emojiOn = focusedSegment?.wantsEmoji ?? false
@@ -951,8 +953,10 @@ struct ArticleEditorContext {
         topBar.setUndo(canUndo: doc.undo.canUndo && !session.readOnly, canRedo: doc.undo.canRedo && !session.readOnly)
     }
 
-    /// Why Publish is not possible yet, in the words of the tip (4.3.3), or nil.
-    func publishBlocker() -> String? {
+    /// Why Publish is not possible yet, in the words of the tip (4.3.3), or nil. `waitForUploads`:
+    /// pictures still going up (and the first server save of a new draft) do not block, because the
+    /// publish sheet waits for them ("Uploading 1 of 2") instead of greying the button.
+    func publishBlocker(waitForUploads: Bool = false) -> String? {
         if session.readOnly { return session.readOnlyNote ?? "This draft can't be changed." }
         let title = doc.state.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.isEmpty { return "Add a title first" }
@@ -962,11 +966,11 @@ struct ArticleEditorContext {
         if charCount > ArticleLimits.charsMax { return "Too long by \((charCount - ArticleLimits.charsMax).formatted())" }
         if !session.picturesFailed.isEmpty { return ArticleReason.imgMissing.text() }
         let waiting = session.picturesWaiting
-        if waiting > 0 {
+        if waiting > 0, !waitForUploads {
             return waiting == 1 ? "1 picture is still uploading" : "\(waiting) pictures are still uploading"
         }
         if !NetworkState.shared.isOnline { return "You're offline" }
-        if session.aid == nil { return "Still saving. Try again in a moment." }
+        if session.aid == nil, !waitForUploads { return "Still saving. Try again in a moment." }
         return nil
     }
 

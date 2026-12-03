@@ -33,6 +33,13 @@ import Observation
     var blocker: String?
     /// Asks the editor again; the sheet calls it once a second while it is open.
     var checkBlocker: (() -> String?)?
+    /// Pictures still going up. They do not block: Publish waits for them after the tap.
+    var uploading = 0
+    var checkUploading: (() -> Int)?
+    /// "Uploading 1 of 2" on the button while a tapped Publish waits for its pictures.
+    var uploadNote: String?
+    /// Cancel was tapped while Publish waited for pictures: the wait stops, nothing is sent.
+    var waitCancelled = false
 
     var onPublish: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -65,6 +72,8 @@ import Observation
         guard !publishing, let check = checkBlocker else { return }
         let now = check()
         if now != blocker { blocker = now }
+        let n = checkUploading?() ?? 0
+        if n != uploading { uploading = n }
     }
 
     /// A first look at the server's automatic summary: the first words of the first paragraph.
@@ -120,7 +129,8 @@ struct ArticlePublishSheet: View {
             HStack {
                 CloseXButton(diameter: 44) { model.onCancel?() }
                     .accessibilityLabel("Cancel")
-                    .disabled(model.publishing)
+                    // Still open while Publish only waits for pictures: nothing was sent yet.
+                    .disabled(model.publishing && model.uploadNote == nil)
                 Spacer(minLength: 0)
             }
         }
@@ -300,7 +310,16 @@ struct ArticlePublishSheet: View {
             model.onPublish?()
         } label: {
             ZStack {
-                if model.publishing {
+                if model.publishing, let note = model.uploadNote {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(onBlue)
+                        Text(note)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .foregroundStyle(onBlue)
+                            .monospacedDigit()
+                    }
+                } else if model.publishing {
                     ProgressView().tint(onBlue)
                 } else {
                     Text(publishTitle)
@@ -316,7 +335,7 @@ struct ArticlePublishSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(!canPublish)
-        .accessibilityLabel(publishTitle)
+        .accessibilityLabel(model.uploadNote ?? publishTitle)
     }
 
     /// "N followers" in grey; the reason Publish can't go, or the last error, in red instead.
@@ -327,6 +346,13 @@ struct ArticlePublishSheet: View {
             Text(why)
                 .font(.footnote)
                 .foregroundStyle(Color.red)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if model.uploading > 0, !model.publishing {
+            Text(model.uploading == 1 ? "1 picture is still uploading. Publish waits for it."
+                                      : "\(model.uploading) pictures are still uploading. Publish waits for them.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let n = model.followers {

@@ -4,8 +4,8 @@ import ImageIO
 
 // ARTICLE PICTURES (SPEC.md 4.3.6, 3.6, R9, R14).
 //
-// Prepare: ImageIO decodes straight to at most 2,560 px on the long side with the orientation applied,
-// then re-encodes as JPEG q 0.82 (PNG only when the picture really has see-through parts). Re-encoding
+// Prepare: ImageIO decodes straight to at most 2,048 px on the long side with the orientation applied,
+// then re-encodes as JPEG q 0.8 (PNG only when the picture really has see-through parts). Re-encoding
 // from pixels drops EXIF, GPS and the owner's camera data. A 4x3 blurhash and the average tint are made
 // from a tiny copy. A GIF gives its first frame.
 //
@@ -48,9 +48,11 @@ enum ArticleMediaError: LocalizedError {
 final class ArticleMedia {
     static let shared = ArticleMedia()
 
-    /// Long side of an uploaded picture, cover included.
-    static let maxPixel = 2_560
-    static let jpegQuality: CGFloat = 0.82
+    /// Long side of an uploaded picture, cover included. 2,048 (was 2,560, owner 2026-12-03 "upload is
+    /// taking more time"): ~40% fewer bytes to send, still sharper than any phone screen draws a body
+    /// picture (a Pro Max column is 1,290 px) and fine for the zoomed viewer.
+    static let maxPixel = 2_048
+    static let jpegQuality: CGFloat = 0.8
 
     private let memory: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
@@ -197,7 +199,18 @@ final class ArticleMedia {
     /// Uploads a body picture under a freshly issued name. Returns the `r2:` reference for `img.k`.
     func uploadBody(_ data: Data, cid: String, aid: String, progressId: String? = nil) async throws -> (ref: String, name: String) {
         await gate.acquire()
-        defer { Task { await gate.release() } }
+        // The bytes keep going for a while after the writer leaves the app (the cover path has the
+        // same hold inside `ChatService.uploadEncrypted`). Killed anyway: the kept file goes up on the
+        // next open. The ring starts from empty on every try and is dropped when this one ends.
+        let hold = await Self.beginHold()
+        if let progressId { await MainActor.run { UploadProgress.shared.finish(progressId) } }
+        defer {
+            Task { await gate.release() }
+            Task { @MainActor in
+                Self.endHold(hold)
+                if let progressId { UploadProgress.shared.finish(progressId) }
+            }
+        }
         let slot = try await ArticleService.mediaSlot(cid: cid, aid: aid, cover: false)
         let ref = try await R2Media.upload(data, path: slot.path, contentType: "application/octet-stream",
                                            progressId: progressId)
@@ -216,6 +229,19 @@ final class ArticleMedia {
         DiskImageCache.shared.storeBytes(data, for: ref)
         DiagLog.add("ARTICLE# cover up cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) name=\(slot.name) bytes=\(data.count)")
         return (ref, slot.name)
+    }
+
+    @MainActor private static func beginHold() -> UIBackgroundTaskIdentifier {
+        var id: UIBackgroundTaskIdentifier = .invalid
+        id = UIApplication.shared.beginBackgroundTask(withName: "articlePictureUpload") {
+            if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid }
+        }
+        return id
+    }
+
+    @MainActor private static func endHold(_ id: UIBackgroundTaskIdentifier) {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
     }
 
     // MARK: - Display
