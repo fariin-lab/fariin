@@ -431,7 +431,7 @@ struct NewsToast: Identifiable, Equatable {
     /// A pull's answer that comes after the list's drop gave up (12 s, "Couldn't refresh") says
     /// nothing more: no "No new posts right now" on top of that toast.
     private func pullDropStillOut(since start: Date) -> Bool {
-        Date().timeIntervalSince(start) < NewsForYouStore.pullCallTimeout - 0.25
+        Date().timeIntervalSince(start) < NewsPullGate.deadline - 0.25
     }
 
     nonisolated static func isPost(_ item: NewsItem) -> Bool {
