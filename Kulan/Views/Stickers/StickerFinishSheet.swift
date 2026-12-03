@@ -12,20 +12,26 @@ import UIKit
 
 struct StickerFinishSheet: View {
     @ObservedObject var model: StickerVideoMakerModel
+    /// The measured height of preview + buttons; the sheet is exactly that tall (owner 2026-12-03:
+    /// the half-screen detent left a big empty gap between the preview and Create).
+    @State private var contentHeight: CGFloat = 340
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+        VStack(spacing: 24) {
+            VStack(alignment: .leading, spacing: 16) {
                 StickerFinishPreview(output: model.encoded?.output, failed: model.encodeFailed)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 8)
                 if model.encodeFailed { encodeFailedRow }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            buttons
         }
-        .safeAreaInset(edge: .bottom) { buttons }
-        .presentationDetents([.medium])
+        .padding(.top, 28)   // clear of the drag indicator
+        .padding(.bottom, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        .frame(maxHeight: .infinity, alignment: .top)
+        // Sized to the content, the iOS way; a little over the measure so rounding never clips a button.
+        .presentationDetents([.height(contentHeight + 8)])
         .presentationDragIndicator(.visible)
         .storyAlwaysDark()
     }
@@ -75,8 +81,6 @@ struct StickerFinishSheet: View {
         .disabled(!canCreate)
         .opacity(canCreate ? 1 : 0.45)
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
     }
 }
 
