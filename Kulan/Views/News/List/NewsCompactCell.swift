@@ -26,7 +26,7 @@ final class NewsCompactCell: UICollectionViewCell {
     private let videoLabel = UILabel()
     private let separator = UIView()
     /// The quoted post's box under the text (2026-12-03), hidden for any other post.
-    private let quoteView = NewsQuoteStripView()
+    private let quoteView = NewsQuoteCardView()
     private var quoteHeight: CGFloat = 0
     private var quoteSpoken = ""
     /// The quote box was tapped (the list opens the quoted post).
@@ -195,7 +195,7 @@ final class NewsCompactCell: UICollectionViewCell {
     /// reaction for the views line. `protected`: the channel has No Screenshots on.
     /// `quote`: the quoted post's box the controller measured (nil for none).
     func configure(post: NewsPost, lines: Int, display: String, nowMs: Int64, unread: Bool,
-                   reaction: (emoji: String, count: Int)?, protected: Bool, quote: NewsStripPlan? = nil) {
+                   reaction: (emoji: String, count: Int)?, protected: Bool, quote: NewsQuoteCardPlan? = nil) {
         let samePost = self.post?.id == post.id
         let oldPost = self.post
         self.post = post
@@ -230,8 +230,8 @@ final class NewsCompactCell: UICollectionViewCell {
         bodyLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.numberOfLines = NewsRowMetrics.maxLines
 
-        if let quote {
-            quoteView.configure(quote)
+        if let quote, let q = post.quote {
+            quoteView.configure(q, plan: quote)
             quoteView.isHidden = false
             quoteHeight = quote.size.height
             quoteSpoken = post.quote.map(NewsQuoteParts.spoken) ?? ""

@@ -104,4 +104,13 @@ final class NewsQuoteCardTests: XCTestCase {
         XCTAssertEqual(s.size.width, 320)
         XCTAssertGreaterThan(s.size.height, 0)
     }
+
+    /// Compact rows (owner pick 3): the Full card, one line of words, never the picture.
+    func testCompactCardIsOneLineNoPicture() {
+        let long = String(repeating: "Lentil soup with lemon tonight. ", count: 6)
+        let p = NewsQuoteParts.cardPlan(quote(text: long), width: 320, maxLines: 1, allowPicture: false)
+        XCTAssertNil(p.picture)
+        XCTAssertEqual(p.body?.height, 20)
+        XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: 1, picture: false))
+    }
 }

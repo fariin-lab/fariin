@@ -83,9 +83,12 @@ enum NewsQuoteParts {
     }
 
     /// The full row's quote card at `width` (`NewsQuoteCardPlan`).
-    static func cardPlan(_ q: NewsQuote, width: CGFloat) -> NewsQuoteCardPlan {
+    /// `maxLines` / `allowPicture`: Compact rows (owner pick 3, 2026-12-03) use the same outline card
+    /// as Full rows, one line of words and no picture.
+    static func cardPlan(_ q: NewsQuote, width: CGFloat, maxLines: Int = NewsQuoteCardPlan.maxLines,
+                         allowPicture: Bool = true) -> NewsQuoteCardPlan {
         let w = max(1, width)
-        let hasPicture = q.image != nil
+        let hasPicture = allowPicture && q.image != nil
         let pad = hasPicture ? NewsQuoteCardPlan.padPicture : NewsQuoteCardPlan.padText
         let x = hasPicture ? pad + NewsQuoteCardPlan.pictureSide + NewsQuoteCardPlan.pictureGap : pad
         let textW = NewsQuoteCardPlan.textWidth(w, picture: hasPicture)
@@ -106,7 +109,7 @@ enum NewsQuoteParts {
             let pitch = NewsQuoteCardPlan.pitch
             let a = NSAttributedString(string: words, attributes: NewsExpandedText.attributes(
                 font: NewsQuoteCardPlan.bodyFont, pitch: pitch, rtl: NewsCompactText.isRightToLeft(words), color: ink))
-            lines = min(NewsQuoteCardPlan.maxLines, NewsExpandedText.lineCount(a, width: textW, pitch: pitch))
+            lines = min(max(1, min(maxLines, NewsQuoteCardPlan.maxLines)), NewsExpandedText.lineCount(a, width: textW, pitch: pitch))
             bodyAttr = a
             body = CGRect(x: x, y: avatar.maxY + NewsQuoteCardPlan.bodyGap, width: textW, height: CGFloat(lines) * pitch)
         }
@@ -230,7 +233,8 @@ final class NewsQuoteCardView: UIView {
             bodyLabel.isHidden = false
             bodyLabel.frame = r
             bodyLabel.attributedText = a
-            // Set after the text: the label puts it on the text, so the third line ends in "…".
+            bodyLabel.numberOfLines = max(1, Int((r.height / NewsQuoteCardPlan.pitch).rounded()))
+            // Set after the text: the label puts it on the text, so the last line ends in "…".
             bodyLabel.lineBreakMode = .byTruncatingTail
         } else {
             bodyLabel.isHidden = true

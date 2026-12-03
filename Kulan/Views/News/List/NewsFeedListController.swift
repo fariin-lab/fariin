@@ -108,7 +108,7 @@ enum NewsListRow: Hashable {
         let display: String; let width: CGFloat; let hasThumb: Bool; let lines: Int
         /// The quoted post's box under the text (2026-12-03), measured for `quote`.
         var quote: NewsQuote? = nil
-        var strip: NewsStripPlan? = nil
+        var strip: NewsQuoteCardPlan? = nil
         /// The chat's quote name size it was measured at (the chat's text size moves it).
         var quoteFont: CGFloat = 0
     }
@@ -1344,7 +1344,7 @@ enum NewsListRow: Hashable {
         var m = Measure(display: display, width: width, hasThumb: hasThumb, lines: lines)
         if let q = p.quote {
             m.quote = q
-            m.strip = NewsQuoteParts.quoteStrip(q, width: col)
+            m.strip = NewsQuoteParts.cardPlan(q, width: col, maxLines: 1, allowPicture: false)
             m.quoteFont = BubbleMetrics.quoteNameFont.pointSize
         }
         measured[p.id] = m
