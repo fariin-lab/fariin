@@ -1537,7 +1537,7 @@ enum NewsListRow: Hashable {
 
     /// Poll / file / voice open the post; an article opens the reader (SPEC 8.3).
     private func cardTapped(_ p: NewsPost, from v: UIView?) {
-        guard !morphing, shutterTarget == nil else { return }
+        guard !morphing, shutterTarget == nil, touchAllowed(p) else { return }
         if case .article? = p.card, (p.forwardedFrom ?? "").isEmpty {
             startTimedOpen(.open_article, p, kind: nil)
             ArticleOpener.open(cid: p.channel.cid, aid: p.pos.mid, from: v, card: nil)
@@ -1863,13 +1863,22 @@ enum NewsListRow: Hashable {
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfiguration configuration: UIContextMenuConfiguration,
                         dismissalPreviewForItemAt indexPath: IndexPath) -> UITargetedPreview? {
-        rowLiftPreview(at: indexPath)
+        // The menu's indexPath is from when it opened; rows may have moved or be leaving since. Find
+        // the post again by its id; gone or leaving = nil (the system fades the card out).
+        guard let ns = configuration.identifier as? NSString, let i = ids.firstIndex(of: ns as String),
+              !isLeavingRow(ns as String) else { return nil }
+        return rowLiftPreview(at: IndexPath(item: i, section: 0))
     }
 
     private func rowLiftPreview(at ip: IndexPath) -> UITargetedPreview? {
         guard let cell = collectionView.cellForItem(at: ip) else { return nil }
         let params = UIPreviewParameters()
         params.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: 24)
+        // A No Screenshots row is never drawn outside its secure canvas: the plain cell, no snapshot.
+        if ip.item < ids.count, let p = rows[ids[ip.item]]?.post,
+           NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots {
+            return UITargetedPreview(view: cell, parameters: params)
+        }
         guard cell is NewsExpandedCell, let head = runHead(of: ip.item), let face = avatarViews[head],
               let image = face.image, let snap = cell.snapshotView(afterScreenUpdates: false) else {
             return UITargetedPreview(view: cell, parameters: params)
