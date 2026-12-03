@@ -65,7 +65,9 @@ enum StickerSend {
     /// What an older build reads instead of the sticker (see the note at the top).
     static let oldBuildMarker = "fariin-sticker:1"
 
-    @MainActor static func send(_ sticker: Sticker, cid: String, replyTo: String?) {
+    /// `retryOf`: the failed bubble's clientId when this is its Resend (ThreadView.resend), so the
+    /// new send takes its place under the same id, as every other media retry does.
+    @MainActor static func send(_ sticker: Sticker, cid: String, replyTo: String?, retryOf: String? = nil) {
         if DemoMode.isDemoConversation(cid) { return }
         let me = ChatService.uid
         guard !me.isEmpty else { return }
@@ -112,7 +114,7 @@ enum StickerSend {
         let png = mineBytes   // a constant: the send Task below may not capture a var
         let video = videoBytes
         let size = png.flatMap(pixelSize) ?? CGSize(width: 512, height: 512)
-        let clientId = UUID().uuidString
+        let clientId = retryOf ?? UUID().uuidString
         let group: [String]? = (conv?.isGroup == true) ? conv?.users : nil
         // STICKER# (owner 2026-10-18, "custom stickers take too long"): ms since the tap for each
         // step, so a slow send can be read off the phone. Sizes and times only, never content.
@@ -427,11 +429,21 @@ enum StickerSend {
         let posterFinal = posterBody, mp4Final = mp4Body   // constants for the child tasks
         async let posterUp = ChatService.uploadEncrypted(posterFinal, to: posterPath, progressId: clientId)
         async let mp4Up = ChatService.uploadEncrypted(mp4Final, to: mp4Path)
-        let (posterURL, mp4URL) = try await (posterUp, mp4Up)
+        // ⛔ WITHOUT THE SDK's ":443" (owner 2026-12-03, every video sticker failed with a red (!)).
+        // When the put's reply has no token the link comes from `downloadURL()`, which writes
+        // "firebasestorage.googleapis.com:443/", and the rules' stkVideoOk takes the plain host only,
+        // so the whole message was refused (permission denied). Same fix as the wallpaper and story links.
+        let (posterUp2, mp4Up2) = try await (posterUp, mp4Up)
+        let posterURL = plainStorageHost(posterUp2), mp4URL = plainStorageHost(mp4Up2)
         if let ui = UIImage(data: poster) { DiskImageCache.shared.store(ui, data: poster, for: posterURL, owned: true) }
         let wire = StickerWire(kind: StickerKind.video.rawValue, videoUrl: mp4URL, videoNonce: videoNonce,
                                durMs: s.durMs, metaEnc: metaEnc)
         return (posterURL, enc, wire, s.stickerId)
+    }
+
+    /// A Storage download link with the plain host the rules check (no ":443").
+    static func plainStorageHost(_ s: String) -> String {
+        s.replacingOccurrences(of: "https://firebasestorage.googleapis.com:443/", with: "https://firebasestorage.googleapis.com/")
     }
 
     /// The sealed file's upload, or nil with no network at all (a built-in sticker has no file).

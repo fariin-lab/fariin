@@ -11142,6 +11142,24 @@ struct ThreadView: View {
         repo.forgetOrder(rowId: clientId)   // chat #76: a resend sorts by its new send, not the old one
         repo.removePending(clientId: clientId)
 
+        // ⛔ A STICKER IS SENT AGAIN AS A STICKER (owner 2026-12-03, "when I click the video sticker
+        // to resend, it becomes like image"). A sticker I made keeps its still in `localImageData`,
+        // so it fell into the photo branch below and went out as a big photo (the auto-retry did the
+        // same). It goes back through the sticker send, under the same clientId.
+        if m.isSticker, let s = m.sticker {
+            let onPhone = s.source != .mine
+                || (StickerStore.shared.fileURL(for: s) != nil
+                    && (!s.isVideo || StickerStore.shared.videoFileURL(for: s) != nil))
+            guard onPhone else {
+                repo.addPending(m)
+                repo.markFailed(clientId: clientId)
+                sendError = "This sticker is no longer on this phone."
+                return
+            }
+            StickerSend.send(s, cid: cid, replyTo: m.replyTo?.id, retryOf: clientId)
+            return
+        }
+
         if m.isPlaylist {
             // owner 2026-11-21: again as ONE playlist, from the songs' copies kept at send. Never down
             // the branches below: its cover sits in `localImageData` (the photo branch) and its name
