@@ -179,6 +179,8 @@ final class RemoteFeatures {
     /// My own Plus, copied from `PlusStore.isPlus` so the rollout's Plus filter can be read off the
     /// main actor (ChannelFollows asks from any thread).
     var myPlus = false
+    /// Bumped when MyCountry's device-location answer changes, so views asking a country rule redraw.
+    var deviceCountryTick = 0
     /// The live switches as getAppConfig resolved them for this account (2026-11-13 flags); set by
     /// ConfigClient. Read through `bool(_:)`, which falls back to `values` (config/features).
     var config: [String: Bool] = ConfigClient.shared.liveBools()

@@ -1,5 +1,6 @@
 import Foundation
 import FirebaseAuth
+import FirebaseFirestore
 
 // ⛔ FEATURE ROLLOUT FROM THE ADMIN PANEL: owner 2026-12-03: "off, only Plus users, same country,
 // all users, random 10% users", the way the reference app opens a feature step by step. Every new
@@ -15,7 +16,8 @@ import FirebaseAuth
 //   • "off"      -> on only for the uids in `users` (the owner's testers).
 //   • "limited"  -> uids in `users` are on; otherwise, with no filter set, off; otherwise the account
 //                   must pass EVERY filter that is set: plusOnly (my Plus is active), countries (my
-//                   phone number's country, else the phone's region), percent (my bucket < percent).
+//                   newest device record's location, as the server reads it; see MyCountry),
+//                   percent (my bucket < percent).
 //   • bucket     =  FNV-1a 32-bit over the UTF-8 of "<key>:<uid>" % 100, so the same people stay in
 //                   on every launch and the server never has to remember anyone.
 // A missing or unreadable rule = off here; each feature still ORs in its older switch
@@ -130,17 +132,140 @@ enum FeatureRollout {
     }
 }
 
-/// THE ACCOUNT'S COUNTRY for the rollout's country filter: the calling code of the signed-in
-/// phone number, else the region the phone is set to. Nothing is collected; both are on the phone.
+/// THE ACCOUNT'S COUNTRY for the rollout's country filter, the SAME source as the server
+/// (functions-groups lib/rollout.js countryOf): the newest of my last 5 `users/{uid}/devices` records
+/// (by lastSeenAt) that has a `location` ("City, Country", written by the server from the network
+/// address), mapped to a 2-letter code with an exact copy of the server's name table. Asked once per
+/// launch per account, kept in memory and UserDefaults (written from the fetch's answer only). Only
+/// when no device location is known: the phone number's calling code, else the phone's region.
 enum MyCountry {
+    private static let storeKey = "rollout.deviceCountry.v1"
+    private static let lock = NSLock()
+    /// uid -> code from the devices records. Guarded by `lock`.
+    private static var cache: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: String]) ?? [:]
+    /// The account whose devices were already asked this launch. Guarded by `lock`.
+    private static var askedFor: String?
+
     static func current() -> String? {
+        _ = LiveFeatures.shared.deviceCountryTick   // an observing view redraws when the answer lands
         let phoneRegion = Locale.current.region?.identifier.uppercased()
-        if let phone = Auth.auth().currentUser?.phoneNumber, let c = region(forPhone: phone, locale: phoneRegion) {
+        let user = Auth.auth().currentUser
+        if let uid = user?.uid {
+            lock.lock()
+            let hit = cache[uid]
+            let ask = askedFor != uid
+            if ask { askedFor = uid }
+            lock.unlock()
+            // Never from inside a draw: the read starts on the next main turn.
+            if ask { DispatchQueue.main.async { MyCountry.fetch(uid: uid) } }
+            if let hit { return hit }
+        }
+        if let phone = user?.phoneNumber, let c = region(forPhone: phone, locale: phoneRegion) {
             return c
         }
         guard let r = phoneRegion, r.count == 2 else { return nil }
         return r
     }
+
+    /// One small read (limit 5, the owner may read their own devices). The answer is saved and, when
+    /// it changed, views redraw and the News chat-list split follows a country rule.
+    private static func fetch(uid: String) {
+        FirestoreHub.db.collection("users").document(uid).collection("devices")
+            .order(by: "lastSeenAt", descending: true).limit(to: 5)
+            .getDocuments { snap, _ in
+                guard let snap else { return }   // unknown stays unknown until the next launch
+                var code: String?
+                for d in snap.documents {
+                    if let c = MyCountry.countryFromLocation(d.data()["location"]) { code = c; break }
+                }
+                MyCountry.lock.lock()
+                let old = MyCountry.cache[uid]
+                if let code { MyCountry.cache[uid] = code } else { MyCountry.cache.removeValue(forKey: uid) }
+                let all = MyCountry.cache
+                MyCountry.lock.unlock()
+                UserDefaults.standard.set(all, forKey: MyCountry.storeKey)
+                guard old != code else { return }
+                DispatchQueue.main.async {
+                    LiveFeatures.shared.deviceCountryTick += 1
+                    if LiveFeatures.shared.rollout[FeatureKey.news.rawValue]?.countries.isEmpty == false {
+                        ChannelFollows.shared.newsGateChanged()
+                    }
+                }
+            }
+    }
+
+    /// "Mogadishu, Somalia" -> "SO"; "City, SO" -> "SO"; "ZZ" or anything unknown -> nil. Same as the
+    /// server's countryFromLocation. Pure, unit-tested.
+    static func countryFromLocation(_ raw: Any?) -> String? {
+        guard let s = raw as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let parts = s.split(separator: ",", omittingEmptySubsequences: false)
+        let last = (parts.last.map(String.init) ?? s).trimmingCharacters(in: .whitespacesAndNewlines)
+        if last.count == 2, last.allSatisfy({ $0.isASCII && $0.isUppercase }) {
+            return last == "ZZ" ? nil : last
+        }
+        return nameToCode[last.lowercased()]
+    }
+
+    /// English region name (lower case) -> code: an exact copy of the server's table (Node 24
+    /// Intl.DisplayNames('en') over AA..ZZ, first name wins). Regenerate both together.
+    private static let nameToCode: [String: String] = {
+        var out: [String: String] = [:]
+        for entry in names.split(separator: "|") {
+            let kv = entry.split(separator: "=")
+            guard kv.count == 2 else { continue }
+            out[String(kv[0])] = String(kv[1])
+        }
+        return out
+    }()
+
+    private static let names = """
+        ascension island=AC|andorra=AD|united arab emirates=AE|afghanistan=AF|
+        antigua & barbuda=AG|anguilla=AI|albania=AL|armenia=AM|curaçao=AN|angola=AO|antarctica=AQ|
+        argentina=AR|american samoa=AS|austria=AT|australia=AU|aruba=AW|åland islands=AX|
+        azerbaijan=AZ|bosnia & herzegovina=BA|barbados=BB|bangladesh=BD|belgium=BE|
+        burkina faso=BF|bulgaria=BG|bahrain=BH|burundi=BI|benin=BJ|st. barthélemy=BL|bermuda=BM|
+        brunei=BN|bolivia=BO|caribbean netherlands=BQ|brazil=BR|bahamas=BS|bhutan=BT|
+        myanmar (burma)=BU|bouvet island=BV|botswana=BW|belarus=BY|belize=BZ|canada=CA|
+        cocos (keeling) islands=CC|congo - kinshasa=CD|central african republic=CF|
+        congo - brazzaville=CG|switzerland=CH|côte d’ivoire=CI|cook islands=CK|chile=CL|
+        cameroon=CM|china=CN|colombia=CO|clipperton island=CP|sark=CQ|costa rica=CR|serbia=CS|
+        cuba=CU|cape verde=CV|christmas island=CX|cyprus=CY|czechia=CZ|germany=DD|diego garcia=DG|
+        djibouti=DJ|denmark=DK|dominica=DM|dominican republic=DO|algeria=DZ|ceuta & melilla=EA|
+        ecuador=EC|estonia=EE|egypt=EG|western sahara=EH|eritrea=ER|spain=ES|ethiopia=ET|
+        european union=EU|eurozone=EZ|finland=FI|fiji=FJ|falkland islands=FK|micronesia=FM|
+        faroe islands=FO|france=FR|gabon=GA|united kingdom=GB|grenada=GD|georgia=GE|
+        french guiana=GF|guernsey=GG|ghana=GH|gibraltar=GI|greenland=GL|gambia=GM|guinea=GN|
+        guadeloupe=GP|equatorial guinea=GQ|greece=GR|south georgia & south sandwich islands=GS|
+        guatemala=GT|guam=GU|guinea-bissau=GW|guyana=GY|hong kong sar china=HK|
+        heard & mcdonald islands=HM|honduras=HN|croatia=HR|haiti=HT|hungary=HU|canary islands=IC|
+        indonesia=ID|ireland=IE|israel=IL|isle of man=IM|india=IN|
+        british indian ocean territory=IO|iraq=IQ|iran=IR|iceland=IS|italy=IT|jersey=JE|
+        jamaica=JM|jordan=JO|japan=JP|kenya=KE|kyrgyzstan=KG|cambodia=KH|kiribati=KI|comoros=KM|
+        st. kitts & nevis=KN|north korea=KP|south korea=KR|kuwait=KW|cayman islands=KY|
+        kazakhstan=KZ|laos=LA|lebanon=LB|st. lucia=LC|liechtenstein=LI|sri lanka=LK|liberia=LR|
+        lesotho=LS|lithuania=LT|luxembourg=LU|latvia=LV|libya=LY|morocco=MA|monaco=MC|moldova=MD|
+        montenegro=ME|st. martin=MF|madagascar=MG|marshall islands=MH|north macedonia=MK|mali=ML|
+        mongolia=MN|macao sar china=MO|northern mariana islands=MP|martinique=MQ|mauritania=MR|
+        montserrat=MS|malta=MT|mauritius=MU|maldives=MV|malawi=MW|mexico=MX|malaysia=MY|
+        mozambique=MZ|namibia=NA|new caledonia=NC|niger=NE|norfolk island=NF|nigeria=NG|
+        vanuatu=NH|nicaragua=NI|netherlands=NL|norway=NO|nepal=NP|nauru=NR|niue=NU|new zealand=NZ|
+        oman=OM|panama=PA|peru=PE|french polynesia=PF|papua new guinea=PG|philippines=PH|
+        pakistan=PK|poland=PL|st. pierre & miquelon=PM|pitcairn islands=PN|puerto rico=PR|
+        palestinian territories=PS|portugal=PT|palau=PW|paraguay=PY|qatar=QA|outlying oceania=QO|
+        réunion=RE|zimbabwe=RH|romania=RO|russia=RU|rwanda=RW|saudi arabia=SA|solomon islands=SB|
+        seychelles=SC|sudan=SD|sweden=SE|singapore=SG|st. helena=SH|slovenia=SI|
+        svalbard & jan mayen=SJ|slovakia=SK|sierra leone=SL|san marino=SM|senegal=SN|somalia=SO|
+        suriname=SR|south sudan=SS|são tomé & príncipe=ST|el salvador=SV|sint maarten=SX|syria=SY|
+        eswatini=SZ|tristan da cunha=TA|turks & caicos islands=TC|chad=TD|
+        french southern territories=TF|togo=TG|thailand=TH|tajikistan=TJ|tokelau=TK|
+        timor-leste=TL|turkmenistan=TM|tunisia=TN|tonga=TO|türkiye=TR|trinidad & tobago=TT|
+        tuvalu=TV|taiwan=TW|tanzania=TZ|ukraine=UA|uganda=UG|u.s. outlying islands=UM|
+        united nations=UN|united states=US|uruguay=UY|uzbekistan=UZ|vatican city=VA|
+        st. vincent & grenadines=VC|vietnam=VD|venezuela=VE|british virgin islands=VG|
+        u.s. virgin islands=VI|wallis & futuna=WF|samoa=WS|pseudo-accents=XA|pseudo-bidi=XB|
+        kosovo=XK|yemen=YD|mayotte=YT|south africa=ZA|zambia=ZM|unknown region=ZZ
+        """.replacingOccurrences(of: "\n", with: "")
 
     /// "+252612345678" -> "SO". A shared calling code (+1, +7, +44 ...) takes the phone's region when
     /// that region uses the same code, else the code's main country. Pure, unit-tested.
