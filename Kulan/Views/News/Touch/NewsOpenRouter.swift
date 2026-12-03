@@ -7,6 +7,10 @@ import UIKit
 enum NewsRoute: Hashable {
     case followed(ChatTarget, mid: String)
     case publicChannel(PublicGroupTarget, mid: String)
+    /// The channel's own info page (owner 2026-12-03: a tap on a row's avatar or name), the page its
+    /// chat header opens. Only for a channel that `route(for:)` opens as its chat; any other one
+    /// opens its guest page (`publicChannel` with no post to jump to), which is its profile.
+    case channelInfo(cid: String)
 }
 
 /// Opening things from a News row (newsfeed SPEC 8.7). Stage 1 fills `route` and `openPost`; the rest
@@ -69,6 +73,29 @@ enum NewsRoute: Hashable {
             }
         }
         push(dest)
+    }
+
+    /// A tap on a row's channel avatar or name (owner 2026-12-03): reports `open_channel` and pushes
+    /// the channel's profile, never a post. A channel `route(for:)` opens as its chat gets the info
+    /// page its chat header opens; any other gets its guest page with no jump (the pending message
+    /// id is cleared, so the guest page and a chat it swaps in start where they normally start).
+    static func openChannel(_ post: NewsPost, surface: NewsSurface, push: (NewsRoute) -> Void) {
+        let cid = post.channel.cid
+        guard !cid.isEmpty else { return }
+        NewsEvents.shared.report(NewsEvent(cid: cid, mid: post.pos.mid, action: .open_channel,
+                                           surface: surface, recId: post.rec?.recId, rank: post.rec?.rank,
+                                           t: Int64(Date().timeIntervalSince1970 * 1000),
+                                           rid: UUID().uuidString))
+        NewsSwipeController.openController?.close(animated: false)
+        AppRouter.shared.pendingMessageId = nil
+        switch route(for: post) {
+        case .followed:
+            push(.channelInfo(cid: cid))
+        case let .publicChannel(t, _):
+            push(.publicChannel(t, mid: ""))
+        case .channelInfo:
+            push(.channelInfo(cid: cid))
+        }
     }
 
     static func openMedia(_ post: NewsPost, index: Int, from: UIView) {}

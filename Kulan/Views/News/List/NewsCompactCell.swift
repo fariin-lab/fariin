@@ -149,6 +149,22 @@ final class NewsCompactCell: UICollectionViewCell {
         endMorph()
     }
 
+    // MARK: Channel tap (owner 2026-12-03)
+
+    /// Where a tap on the channel's avatar or name opens the channel, in this cell's coordinates: from
+    /// the row's left edge across the avatar, the name and the verified badge (6 pt past the last),
+    /// down to the post text (a tap there stays the post's), up to 44 tall by reaching into the row's
+    /// top and, by `reachAbove`, the empty gap the row above ends with. Nil with no post.
+    func channelHitRect(reachAbove: CGFloat) -> CGRect? {
+        guard post != nil, !avatarView.isHidden else { return nil }
+        var head = avatarView.frame.union(nameLabel.frame)   // in `root`
+        if !badgeView.isHidden { head = head.union(badgeView.frame) }
+        let bottom = max(head.maxY, bodyLabel.frame.minY)
+        let top = max(-max(0, reachAbove), min(head.minY, bottom - 44))
+        let r = CGRect(x: 0, y: top, width: head.maxX + 6, height: bottom - top)
+        return root.convert(r, to: self)
+    }
+
     // MARK: Mode morph (ANIMATIONS 2.8-2.18, stage 5)
 
     /// The views each shared piece is drawn with (`NewsMorphFlight`).
