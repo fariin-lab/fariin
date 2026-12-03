@@ -103,7 +103,7 @@ enum NewsListRow: Hashable {
         let post: NewsPost; let width: CGFloat; let open: Bool; let fontSize: CGFloat
         let shape: NewsExpandedLayout; let text: NSAttributedString?
         /// The quoted post's card and the reply box (2026-12-03), nil for none.
-        var quote: LinkPreviewPlan? = nil
+        var quote: NewsQuoteCardPlan? = nil
         var reply: NewsStripPlan? = nil
     }
     /// Expanded measurement by post id, valid for its body, width, Show more state and text size.
@@ -1271,14 +1271,14 @@ enum NewsListRow: Hashable {
             }
         }
         let media = p.media.prefix(10).map { CGSize(width: CGFloat($0.w), height: CGFloat($0.h)) }
-        // The quoted post's card and the reply box (2026-12-03), measured by the chat's own layout.
+        // The quoted post's card (News's own, `NewsQuoteCardPlan`) and the reply box (2026-12-03).
         let quote = p.quote.map { NewsQuoteParts.cardPlan($0, width: col) }
         let reply = p.replyText.map { NewsQuoteParts.replyStrip(author: p.channel.title, text: $0, width: col,
                                                                 cid: p.channel.cid) }
         let shape = NewsExpandedMetrics.layout(width: width, forwarded: !(p.forwardedFrom ?? "").isEmpty,
                                                textLines: lines, summary: summary, expanded: open, pitch: pitch,
                                                media: Array(media), hasCard: p.card != nil,
-                                               reply: reply?.size.height ?? 0, quote: quote?.card.height ?? 0)
+                                               reply: reply?.size.height ?? 0, quote: quote?.size.height ?? 0)
         return ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text,
                                quote: quote, reply: reply)
     }

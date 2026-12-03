@@ -4867,16 +4867,6 @@ extension BubblePlan {
 // MARK: - The chat's quote parts, measured for News rows (2026-12-03)
 
 extension MessageRowLayout {
-    /// A quoted channel post's card as the chat draws it (`linkPreview`, the compact form: a picture
-    /// sits beside the words), `width` wide. Its `card` is the card's own rect at the origin; every
-    /// other rect is in card coordinates, as `LinkPreviewBubbleView` takes them.
-    static func newsQuoteCard(_ p: BubbleBody.LinkPreview, textColor: UIColor, width: CGFloat) -> LinkPreviewPlan {
-        let (size, plan) = linkPreview(p, textColor: textColor, width: width, compactQuote: true)
-        var out = plan
-        out.card = CGRect(origin: .zero, size: size)
-        return out
-    }
-
     /// The chat's reply quote box (accent bar, name, one or two lines, thumbnail) at most `maxWidth`
     /// wide, with its inner rects (`BubbleQuoteView` takes them).
     static func newsQuoteStrip(_ q: QuoteChrome, textColor: UIColor, maxWidth: CGFloat) -> (CGSize, QuoteInnerPlan) {
