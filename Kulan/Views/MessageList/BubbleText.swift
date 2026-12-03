@@ -270,6 +270,25 @@ enum BubbleText {
         return "\(n)"
     }
 
+    /// The views icon tinted, with `gap` points of clear space on its right (see meta()). Cached:
+    /// meta() runs for every channel bubble on every layout pass.
+    private static var viewsIconCache: [String: UIImage] = [:]
+    private static let viewsIconLock = NSLock()
+    private static func paddedViewsIcon(_ icon: UIImage, side: CGFloat, gap: CGFloat, color: UIColor) -> UIImage {
+        let key = "\(side)|\(gap)|\(color.hashValue)|\(color.description)"
+        viewsIconLock.lock(); defer { viewsIconLock.unlock() }
+        if let hit = viewsIconCache[key] { return hit }
+        let fmt = UIGraphicsImageRendererFormat.preferred()
+        fmt.opaque = false
+        let img = UIGraphicsImageRenderer(size: CGSize(width: side + gap, height: side), format: fmt).image { _ in
+            icon.withTintColor(color, renderingMode: .alwaysOriginal)
+                .draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        if viewsIconCache.count > 32 { viewsIconCache.removeAll() }
+        viewsIconCache[key] = img
+        return img
+    }
+
     static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
         // A signed channel post: the admin's name first (Sign Posts), at most 24 characters.
@@ -291,14 +310,22 @@ enum BubbleText {
         // (ic_views_stats) replaces the eye. Its ink fills the 24 box from 1.25 to 22.75, so the box
         // is sized to make the ink exactly the digits' cap height, and lowered by the 1.25 margin so
         // the bars stand on the baseline with the digits. Still tagged `viewsEyeKey` (pill lift).
+        // Owner 2026-12-03 (build 1304 close-up, "looks small and no space between icon and number"):
+        //  · his newer drawing, ink 1...23 of the 24 box (22 tall);
+        //  · the ink is 1.35 x the digits' cap height, centred on the digits' middle, so it reads
+        //    as an icon and not as a tiny glyph;
+        //  · the 4 pt gap is clear space INSIDE the attachment image. `.kern` on an attachment
+        //    character was not applied on the phone (icon and digits touched), so never rely on it.
         if let v = m.views, let eye = UIImage(named: "ic_views_stats") {
             let font = BubbleMetrics.metaFont
-            let side = font.capHeight * 24 / 21.5
+            let ink = (font.capHeight * 1.35).rounded(.up)
+            let side = ink * 24 / 22
+            let gap: CGFloat = 4
             let a = NSTextAttachment()
-            a.image = eye.withTintColor(color, renderingMode: .alwaysOriginal)
-            a.bounds = CGRect(x: 0, y: -side * 1.25 / 24, width: side, height: side)
+            a.image = paddedViewsIcon(eye, side: side, gap: gap, color: color)
+            a.bounds = CGRect(x: 0, y: font.capHeight / 2 - side / 2,
+                              width: side + gap, height: side)
             let eyeStr = NSMutableAttributedString(attachment: a)
-            eyeStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: eyeStr.length))
             eyeStr.addAttribute(viewsEyeKey, value: true, range: NSRange(location: 0, length: eyeStr.length))
             s.append(eyeStr)
             let count = NSMutableAttributedString(string: compactViews(v), attributes: [
