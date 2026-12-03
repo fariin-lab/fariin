@@ -575,8 +575,9 @@ final class NewsLayoutTests: XCTestCase {
     func testExpandedReplyAndQuote() throws {
         let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false, expanded: false,
                                            pitch: 22, media: [], hasCard: false, reply: 44, quote: 100)
-        XCTAssertEqual(l.reply, CGRect(x: 68, y: 25, width: 309, height: 44))
-        XCTAssertEqual(l.text, CGRect(x: 68, y: 75, width: 309, height: 22))
+        // Owner's reply pick 4: the text first, the reply strip 6 pt under it.
+        XCTAssertEqual(l.text, CGRect(x: 68, y: 25, width: 309, height: 22))
+        XCTAssertEqual(l.reply, CGRect(x: 68, y: 53, width: 309, height: 44))
         XCTAssertEqual(l.quote, CGRect(x: 68, y: 103, width: 309, height: 100))
         XCTAssertEqual(l.height, 221)
         // A quote with no words of its own: the card where the text would be.
@@ -584,7 +585,7 @@ final class NewsLayoutTests: XCTestCase {
                                               pitch: 22, media: [], hasCard: false, quote: 100)
         XCTAssertEqual(bare.quote?.minY, 25)
         XCTAssertNil(bare.reply)
-        // Owner's "B for everything" picture: the poster's own photo big, then the quote box under it.
+        // Owner's picks 8 and 11: the poster's own photo big, then the quote box under it.
         let withPhoto = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
                                                    expanded: false, pitch: 22, media: [CGSize(width: 400, height: 300)],
                                                    hasCard: false, quote: 100)

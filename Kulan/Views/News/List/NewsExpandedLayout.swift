@@ -196,11 +196,6 @@ enum NewsExpandedMetrics {
             y += forwardShift
         }
         var above = false
-        if reply > 0 {
-            l.reply = CGRect(x: column, y: y, width: col, height: reply)
-            y += reply
-            above = true
-        }
         if textLines > 0 {
             if above { y += galleryGap }
             if summary {
@@ -222,6 +217,13 @@ enum NewsExpandedMetrics {
             }
             above = true
         }
+        // Owner 2026-12-03 (reply picture 4): the reply strip goes UNDER the post's own text.
+        if reply > 0 {
+            if above { y += galleryGap }
+            l.reply = CGRect(x: column, y: y, width: col, height: reply)
+            y += reply
+            above = true
+        }
         if !media.isEmpty {
             let sizes = NewsGalleryMath.sizes(media, column: galleryWidth(width))
             if above { y += mediaGap }
@@ -238,8 +240,8 @@ enum NewsExpandedMetrics {
             y += h
             above = true
         }
-        // The quoted post's box goes under the poster's own photos (owner's "B for everything"
-        // picture, 2026-12-03: your photo big, then the box).
+        // The quoted post's box goes under the poster's own photos (owner's picks 8 and 11,
+        // 2026-12-03: your photo big, then the box).
         if quote > 0 {
             if above { y += galleryGap }
             l.quote = CGRect(x: column, y: y, width: col, height: quote)
