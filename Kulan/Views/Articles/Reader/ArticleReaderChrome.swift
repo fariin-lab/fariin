@@ -3,9 +3,10 @@ import UIKit
 // THE READER'S FLOATING CHROME (SPEC.md 4.2.3, 11.1). Nothing here is a bar:
 //   • a round glass X over the cover, always there while the hero is on screen;
 //   • the glass capsule (back | avatar in its reading ring + channel name, then the title | Aa | more)
-//     that fades in once the hero has scrolled away, slides away while reading down and comes back on
-//     a small scroll up;
-//   • the reading ring left alone as a 34 pt glass circle while the capsule is away;
+//     pinned at the BOTTOM above the home indicator (owner 2026-12-03, it covered the text at the top);
+//     it fades in once the hero has scrolled away, slides down out of the way while reading down and
+//     comes back on a small scroll up;
+//   • the reading ring left alone as a 34 pt glass circle (bottom left) while the capsule is away;
 //   • the "4 min left" pill at the bottom while scrolling, the "Updated by the channel" pill, the
 //     "Picking up where you left off" pill and a short toast ("Link copied").
 // The controller owns the numbers (scroll, progress); this view only places and animates.
@@ -151,8 +152,23 @@ final class ArticleReaderChrome: UIView {
         safeTop + (safeTop < 1 ? sheetTopGap : topGap)
     }
 
-    /// The bottom of the X and the capsule.
+    /// The bottom of the X.
     static func barBottom(safeTop: CGFloat) -> CGFloat { barTop(safeTop: safeTop) + capsuleHeight }
+
+    /// Gap under the bottom capsule: above the home indicator, or a little more with no indicator.
+    private static let bottomGap: CGFloat = 8
+    private static let bareBottomGap: CGFloat = 16
+
+    /// Where the bottom capsule starts, from the bottom of the reader.
+    static func capsuleBottomOffset(safeBottom: CGFloat) -> CGFloat {
+        safeBottom + (safeBottom < 1 ? bareBottomGap : bottomGap)
+    }
+
+    /// The room the bottom capsule takes, measured up from the bottom edge (safe area included), so
+    /// the end of the article can scroll clear of it.
+    static func bottomClearance(safeBottom: CGFloat) -> CGFloat {
+        capsuleBottomOffset(safeBottom: safeBottom) + capsuleHeight
+    }
 
     // MARK: Building
 
@@ -337,7 +353,7 @@ final class ArticleReaderChrome: UIView {
         let apply = {
             let shown = self.reveal * (self.tucked ? 0 : 1)
             self.capsule.alpha = shown
-            self.capsule.transform = self.tucked ? CGAffineTransform(translationX: 0, y: -20) : .identity
+            self.capsule.transform = self.tucked ? CGAffineTransform(translationX: 0, y: 20) : .identity
             self.closeButton.alpha = 1 - self.reveal
             self.closeButton.isUserInteractionEnabled = self.reveal < 0.5
             self.capsule.isUserInteractionEnabled = shown > 0.5
@@ -475,7 +491,9 @@ final class ArticleReaderChrome: UIView {
 
         closeButton.frame = CGRect(x: right - 44, y: top, width: 44, height: 44)
 
-        capsule.frame = CGRect(x: left, y: top, width: max(0, right - left), height: h)
+        // The capsule sits at the bottom; the X stays top right over the hero.
+        let capsuleY = bounds.height - Self.capsuleBottomOffset(safeBottom: safe.bottom) - h
+        capsule.frame = CGRect(x: left, y: capsuleY, width: max(0, right - left), height: h)
         let cw = capsule.bounds.width
         backButton.frame = CGRect(x: 0, y: 0, width: 44, height: h)
         let ringSide = ring.side
@@ -488,13 +506,15 @@ final class ArticleReaderChrome: UIView {
         titleLabel.frame = nameLabel.frame
         centerHit.frame = CGRect(x: ring.frame.minX, y: 0, width: max(0, aaButton.frame.minX - ring.frame.minX), height: h)
 
-        floatingRing.frame = CGRect(x: left, y: top + (h - 34) / 2, width: 34, height: 34)
+        floatingRing.frame = CGRect(x: left, y: capsuleY + (h - 34) / 2, width: 34, height: 34)
         let sr = smallRing.side
         smallRing.frame = CGRect(x: (34 - sr) / 2, y: (34 - sr) / 2, width: sr, height: sr)
 
+        // The bottom pills stand 10 pt above the capsule's row.
+        let pillBase = capsuleY - 10
         let mw = ceil(minutesLabel.intrinsicContentSize.width) + 28
         minutesPill.bounds = CGRect(x: 0, y: 0, width: mw, height: 32)
-        minutesPill.center = CGPoint(x: w / 2, y: bounds.height - safe.bottom - 16 - 16)
+        minutesPill.center = CGPoint(x: w / 2, y: pillBase - 16)
         minutesLabel.frame = minutesPill.bounds
 
         let maxPill = min(w - 2 * Self.sideInset - safe.left - safe.right, 420)
@@ -505,12 +525,12 @@ final class ArticleReaderChrome: UIView {
         let rl = ceil(resumeLabel.intrinsicContentSize.width)
         let rb = ceil(startOverButton.intrinsicContentSize.width)
         let rw = min(maxPill, rl + rb + 16 + 14 + 14)
-        resumePill.frame = CGRect(x: (w - rw) / 2, y: bounds.height - safe.bottom - 16 - 36 - 44, width: rw, height: 36)
+        resumePill.frame = CGRect(x: (w - rw) / 2, y: pillBase - 36 - 44, width: rw, height: 36)
         resumeLabel.frame = CGRect(x: 14, y: 0, width: max(0, rw - rb - 14 - 14 - 16), height: 36)
         startOverButton.frame = CGRect(x: rw - 14 - rb, y: 0, width: rb, height: 36)
 
         let tw = min(maxPill, ceil(toastLabel.intrinsicContentSize.width) + 32)
-        toast.frame = CGRect(x: (w - tw) / 2, y: bounds.height - safe.bottom - 16 - 44 - 48, width: tw, height: 40)
+        toast.frame = CGRect(x: (w - tw) / 2, y: pillBase - 44 - 48, width: tw, height: 40)
         toastLabel.frame = toast.bounds.insetBy(dx: 12, dy: 0)
     }
 }

@@ -583,7 +583,7 @@ final class ArticleReaderController: UIViewController {
                                 reactionsOn: reactionsOn, canReact: canReact, postCounts: post.reactionCounts, offer: offer,
                                 comments: repliesShown ? post.replyCount : nil, protected: readerProtected,
                                 more: moreFromChannel, showsReport: actions.report != nil && !iRunIt,
-                                bottomInset: view.safeAreaInsets.bottom)
+                                bottomInset: ArticleReaderChrome.bottomClearance(safeBottom: view.safeAreaInsets.bottom))
         guard m != endModel else { return }
         endModel = m
         endHeight = ArticleEndCell.height(m, column: column)
@@ -1273,7 +1273,7 @@ final class ArticleReaderController: UIViewController {
         guard let key = blockKey[id], let ip = dataSource.indexPath(for: .block(key)),
               let f = collectionView.layoutAttributesForItem(at: ip)?.frame, let i = keyIndex[key] else { return }
         let maxY = max(0, collectionView.contentSize.height - collectionView.bounds.height)
-        let y = f.minY + gap(i) - (ArticleReaderChrome.barBottom(safeTop: view.safeAreaInsets.top) + 12)
+        let y = f.minY + gap(i) - (ArticleReaderChrome.barTop(safeTop: view.safeAreaInsets.top) + 8)
         collectionView.setContentOffset(CGPoint(x: 0, y: min(max(0, y), maxY)), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
@@ -1342,8 +1342,10 @@ extension ArticleReaderController: ArticleReaderChromeDelegate, UIPopoverPresent
         host.modalPresentationStyle = .popover
         host.preferredContentSize = CGSize(width: 320, height: min(CGFloat(list.count) * 48 + 64, 420))
         host.popoverPresentationController?.sourceView = chrome
-        host.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: ArticleReaderChrome.barBottom(safeTop: view.safeAreaInsets.top), width: 1, height: 1)
-        host.popoverPresentationController?.permittedArrowDirections = .up
+        // The capsule is at the bottom now: the list opens upward from its top edge.
+        let capsuleTop = view.bounds.height - ArticleReaderChrome.bottomClearance(safeBottom: view.safeAreaInsets.bottom)
+        host.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: capsuleTop, width: 1, height: 1)
+        host.popoverPresentationController?.permittedArrowDirections = .down
         host.popoverPresentationController?.delegate = self
         host.overrideUserInterfaceStyle = theme.page.isDark ? .dark : .light
         present(host, animated: true)
@@ -1357,7 +1359,7 @@ extension ArticleReaderController: ArticleReaderChromeDelegate, UIPopoverPresent
         host.preferredContentSize = CGSize(width: 300, height: ArticleReaderSettingsView.height)
         host.popoverPresentationController?.sourceView = source
         host.popoverPresentationController?.sourceRect = source.bounds
-        host.popoverPresentationController?.permittedArrowDirections = .up
+        host.popoverPresentationController?.permittedArrowDirections = .down
         host.popoverPresentationController?.delegate = self
         present(host, animated: true)
     }
