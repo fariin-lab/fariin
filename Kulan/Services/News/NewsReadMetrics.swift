@@ -5,8 +5,9 @@ import UIKit
 /// scroll and list pass. A read runs while a post is in view (at least half of it, or half the
 /// viewport for a taller post); it ends 300 ms after the post leaves (coming back within 300 ms
 /// continues it), at 5 min, on a mode change, or when the screen stops (`stop`). Reads under 300 ms
-/// are not sent. Active time counts only with input in the last 15 s. Finished reads go into the
-/// `NewsEvents` outbox.
+/// are not sent. Active time counts only with input in the last 15 s: a scroll, a drag or a touch on
+/// the list, the page coming on screen, or the app becoming active (`noteInput`). A list pass with no
+/// finger on it (a load, a live change) is not input. Finished reads go into the `NewsEvents` outbox.
 @MainActor final class NewsReadMetrics {
     static let shared = NewsReadMetrics()
     /// Shorter reads are not sent (ms).
@@ -41,7 +42,13 @@ import UIKit
     private var mode: NewsDisplayMode?
     private var ticker: Task<Void, Never>?
 
-    private init() {}
+    private init() {
+        // Coming back to the app is input (the person is looking at the screen again).
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noteInput() }
+        }
+    }
 
     /// In view, and the part seen in permille of the post's height (pure, tested).
     static func inView(frame: CGRect, viewport: CGRect) -> (inView: Bool, seenPm: Int, heightPm: Int) {
@@ -66,7 +73,6 @@ import UIKit
     func visible(rows: [NewsVisibleRow], viewport: CGRect, surface: NewsSurface, mode: NewsDisplayMode) {
         guard NewsFeature.isOn else { return }
         let now = CACurrentMediaTime()
-        lastInput = now
         if let m = self.mode, m != mode { endAll(now) }
         self.mode = mode
         tick(now)
@@ -94,7 +100,8 @@ import UIKit
         runTicker()
     }
 
-    /// A touch that did not scroll (a tap, a long press) counts as input.
+    /// Real input: a scroll or drag, a touch that did not scroll (a tap, a long press), the page
+    /// appearing, the app becoming active. `visible` itself is not input.
     func noteInput() {
         lastInput = CACurrentMediaTime()
     }

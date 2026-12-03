@@ -75,6 +75,14 @@ enum NewsListRow: Hashable {
 
     private var rows: [String: NewsListRow] = [:]
     private var ids: [String] = []
+    /// True from `viewWillDisappear` to `viewDidAppear`: a pushed screen covers the list (a timed open
+    /// ends when it is back, `NewsTimedOpen`).
+    private var coveredByPush = false
+    /// The last visible item and row count the thumbnails ahead were warmed for (`prefetchAhead`).
+    private var prefetchedItem = -1
+    private var prefetchedCount = -1
+    /// Rows past the last visible one whose thumbnails are warmed while scrolling (SPEC 6.9).
+    private static let prefetchRows = 8
     private struct Measure { let display: String; let width: CGFloat; let hasThumb: Bool; let lines: Int }
     /// Compact text measurement by post id, valid for its text, width and thumbnail.
     private var measured: [String: Measure] = [:]
@@ -357,12 +365,16 @@ enum NewsListRow: Hashable {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        coveredByPush = false
+        // The page coming on screen (a tab tap, back from a post) is input for the read metrics.
+        NewsReadMetrics.shared.noteInput()
         startAgeTimer()
         showStoreToast()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        coveredByPush = true
         NewsSwipeController.openController?.close(animated: false)
         // The read mark goes out at once when News leaves the screen (SPEC 6.2).
         if case .feed(.added) = content { NewsAddedStore.shared.flushMark() }
@@ -1210,16 +1222,18 @@ enum NewsListRow: Hashable {
     private func cardTapped(_ p: NewsPost, from v: UIView?) {
         guard !morphing, shutterTarget == nil else { return }
         if case .article? = p.card, (p.forwardedFrom ?? "").isEmpty {
-            report(.open_article, p)
+            startTimedOpen(.open_article, p, kind: nil)
             ArticleOpener.open(cid: p.channel.cid, aid: p.pos.mid, from: v, card: nil)
         } else {
             openPost(p)
         }
     }
 
-    private func openPost(_ p: NewsPost) {
+    /// `action`: `open_channel` when the person asked for the channel itself (VoiceOver's "Open
+    /// channel"); a tap on the row is `open_post`.
+    private func openPost(_ p: NewsPost, action: NewsEventAction = .open_post) {
         guard !morphing, shutterTarget == nil, touchAllowed(p), let router else { return }
-        NewsOpenRouter.openPost(p, surface: surface, push: router.push)
+        NewsOpenRouter.openPost(p, surface: surface, action: action, push: router.push)
     }
 
     /// SPEC 8.7 tap order: a leaving row ignores taps [M53]; with a row swiped open, a tap anywhere
@@ -1234,15 +1248,25 @@ enum NewsListRow: Hashable {
     }
 
     /// A gallery item (SPEC 8.3): `open_media` with its kind, then the post itself, where the chat's
-    /// own viewer opens it (the News list has no media viewer of its own in v1).
+    /// own viewer opens it (the News list has no media viewer of its own in v1). `open_media` is
+    /// timed: it goes out when the list is back (`startTimedOpen`).
     private func openMedia(_ p: NewsPost, index: Int, from v: UIView) {
         guard shutterTarget == nil, let router else { return }
         let kind = index >= 0 && index < p.media.count ? p.media[index].kind.rawValue : nil
-        NewsEvents.shared.report(NewsEvent(cid: p.channel.cid, mid: p.pos.mid, action: .open_media, surface: surface,
-                                           kind: kind, recId: p.rec?.recId, rank: p.rec?.rank,
-                                           t: Int64(Date().timeIntervalSince1970 * 1000),
-                                           rid: UUID().uuidString))
+        startTimedOpen(.open_media, p, kind: kind)
         NewsOpenRouter.openPost(p, surface: surface, push: router.push)
+    }
+
+    /// Times a media or article open the way a link is timed (SPEC 6.7): from the tap until the list
+    /// is on top again. Covered = a pushed screen (the post's chat), the list out of the window, or a
+    /// screen presented over the one on top at the tap (the article reader sheet).
+    private func startTimedOpen(_ action: NewsEventAction, _ p: NewsPost, kind: String?) {
+        let base = NewsPostShare.presenter(for: view)
+        NewsTimedOpen.start(action, post: p, kind: kind, surface: surface) { [weak self] in
+            guard let self, self.isViewLoaded else { return nil }
+            if self.coveredByPush || self.view.window == nil { return true }
+            return NewsPostShare.presenter(for: self.view) !== base
+        }
     }
 
     private func report(_ action: NewsEventAction, _ p: NewsPost) {
@@ -1339,14 +1363,15 @@ enum NewsListRow: Hashable {
             }
         }
         if !NewsRestrictions.lookup(cid: p.channel.cid).noForwarding {
+            let surface = self.surface
             out.append(UIAccessibilityCustomAction(name: "Share") { [weak cell] _ in
                 guard let cell else { return false }
-                NewsOpenRouter.share(p, from: cell)
+                NewsOpenRouter.share(p, surface: surface, from: cell)
                 return true
             })
         }
         out.append(UIAccessibilityCustomAction(name: "Open channel") { [weak self] _ in
-            self?.openPost(p)
+            self?.openPost(p, action: .open_channel)
             return true
         })
         return out
@@ -1446,7 +1471,7 @@ enum NewsListRow: Hashable {
             onShare: { [weak self] in
                 guard let self else { return }
                 let from: UIView = self.visibleCell(id: id) ?? self.collectionView
-                NewsOpenRouter.share(p, from: from)
+                NewsOpenRouter.share(p, surface: surface, from: from)
             })
     }
 
@@ -2723,6 +2748,7 @@ enum NewsListRow: Hashable {
     // MARK: Scrolling
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        NewsReadMetrics.shared.noteInput()
         // A scroll closes a row left swiped open (ANIMATIONS 11).
         NewsSwipeController.openController?.close(animated: true)
         userScrolledSinceReposition = true
@@ -2765,6 +2791,26 @@ enum NewsListRow: Hashable {
         updatePill()
         reportRead()
         checkEdges(recheck: false)
+        // A finger on the list or its fling is input for the read metrics; a scroll the code made is not.
+        if scrollView.isTracking || scrollView.isDecelerating { NewsReadMetrics.shared.noteInput() }
+        prefetchAhead()
+    }
+
+    /// Warms the thumbnails of the next rows below the screen (SPEC 6.9, `NewsMediaLoader.prefetch`),
+    /// once per new last visible row. Compact rows only: their thumbnail has one known size; an
+    /// Expanded gallery tile takes its size from its cell.
+    private func prefetchAhead() {
+        guard mode == .compact, !ids.isEmpty,
+              let last = collectionView.indexPathsForVisibleItems.map(\.item).max() else { return }
+        guard last != prefetchedItem || ids.count != prefetchedCount else { return }
+        prefetchedItem = last
+        prefetchedCount = ids.count
+        let upper = min(ids.count, last + 1 + Self.prefetchRows)
+        guard last + 1 < upper else { return }
+        let posts = (last + 1 ..< upper).compactMap { rows[ids[$0]]?.post }.filter { !$0.media.isEmpty }
+        guard !posts.isEmpty else { return }
+        let side = NewsRowMetrics.thumb
+        NewsMediaLoader.shared.prefetch(posts, size: CGSize(width: side, height: side))
     }
 
     // MARK: Search opening and closing (owner 2026-12-03)

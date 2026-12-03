@@ -34,10 +34,11 @@ struct NewsOutboxSnapshot: Codable {
 }
 
 /// News events outbox (newsfeed SPEC 6.7): events and finished reads wait on disk and go in one
-/// `newsReport` batch (<= 100 events + 100 reads) when the app goes to the background or 100 events
-/// wait. Accepted -> removed. `invalid-argument` -> the batch is halved; a single row refused 3 times
-/// is dropped. Network / server trouble -> retry after 2 * 2^(n-1) s, n <= 8. Rows older than 24 h
-/// are dropped. Stamped with its account.
+/// `newsReport` batch (<= 100 events + 100 reads) 1 s after the first row starts waiting, at once when
+/// the News page goes away (`flushNow`), when the app goes to the background, or when 100 events
+/// wait; never more than one batch a second. Accepted -> removed. `invalid-argument` -> the batch is
+/// halved; a single row refused 3 times is dropped. Network / server trouble -> retry after
+/// 2 * 2^(n-1) s, n <= 8. Rows older than 24 h are dropped. Stamped with its account.
 @MainActor final class NewsEvents {
     static let shared = NewsEvents()
     static let batchMax = 100
@@ -45,6 +46,8 @@ struct NewsOutboxSnapshot: Codable {
     static let maxAgeMs: Int64 = 24 * 3600 * 1000
     /// Rows kept at most (a phone offline for long does not grow the file without end).
     static let keepMax = 1000
+    /// A row waits this long for others to join its batch; also the least time between two batches (s).
+    static let soonDelay: Double = 1
 
     private(set) var events: [NewsOutboxEvent] = []
     private(set) var reads: [NewsOutboxRead] = []
@@ -57,6 +60,10 @@ struct NewsOutboxSnapshot: Codable {
     /// Rows a batch may hold in all; halved on `invalid-argument`, back to full after a success.
     private var limit = 2 * NewsEvents.batchMax
     private var retryTask: Task<Void, Never>?
+    /// The 1 s send that is waiting (`sendSoon`).
+    private var soonTask: Task<Void, Never>?
+    /// When the last batch went out (CACurrentMediaTime).
+    private var lastSendAt: Double = -.greatestFiniteMagnitude
     private var observing = false
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -86,7 +93,7 @@ struct NewsOutboxSnapshot: Codable {
         events.append(NewsOutboxEvent(e: e))
         trim()
         save()
-        if events.count >= NewsEvents.flushAt { flush() }
+        if events.count >= NewsEvents.flushAt { flush() } else { sendSoon() }
     }
 
     /// A finished read (from `NewsReadMetrics`).
@@ -95,14 +102,28 @@ struct NewsOutboxSnapshot: Codable {
         reads.append(NewsOutboxRead(r: r, lid: UUID().uuidString))
         trim()
         save()
+        sendSoon()
     }
 
-    /// Sends what waits now (the app going to the background calls this too).
+    /// The News page went away: what waits goes now (still at most one batch a second).
+    func flushNow() {
+        guard uid != nil, !events.isEmpty || !reads.isEmpty else { return }
+        flush()
+    }
+
+    /// Sends what waits now (the app going to the background calls this too). Within 1 s of the last
+    /// batch it waits out the rest of that second instead.
     func flush() {
         // A batch on its way calls flush again when it is answered (and ends the background task then).
         guard !sending else { return }
         guard retryTask == nil, let me = uid, NewsFeature.isOn, Auth.auth().currentUser?.uid == me else {
             endBackgroundTask()
+            return
+        }
+        let gap = lastSendAt + NewsEvents.soonDelay - CACurrentMediaTime()
+        if gap > 0 {
+            // Keeps the background task (if any): the send that is waiting ends it.
+            sendSoon(after: gap)
             return
         }
         trim()
@@ -124,6 +145,9 @@ struct NewsOutboxSnapshot: Codable {
             save()
         }
         sending = true
+        lastSendAt = CACurrentMediaTime()
+        soonTask?.cancel()
+        soonTask = nil
         let ep = epoch
         Task { @MainActor [weak self] in
             var failure: NewsError? = nil
@@ -143,6 +167,9 @@ struct NewsOutboxSnapshot: Codable {
         epoch += 1
         retryTask?.cancel()
         retryTask = nil
+        soonTask?.cancel()
+        soonTask = nil
+        lastSendAt = -.greatestFiniteMagnitude
         sending = false
         failures = 0
         limit = 2 * NewsEvents.batchMax
@@ -176,6 +203,8 @@ struct NewsOutboxSnapshot: Codable {
                 }
                 self.trim()
                 self.save()
+                // Rows left from an earlier run go out now too, not at the next background.
+                if !self.events.isEmpty || !self.reads.isEmpty { self.sendSoon() }
             }
         }
         return me
@@ -193,7 +222,13 @@ struct NewsOutboxSnapshot: Codable {
             lastBid = nil
             lastIds = []
             save()
-            if events.count >= NewsEvents.flushAt || bgTask != .invalid { flush() } else { endBackgroundTask() }
+            if events.count >= NewsEvents.flushAt || bgTask != .invalid {
+                flush()
+            } else {
+                endBackgroundTask()
+                // Rows that came in while this batch was on its way.
+                if !events.isEmpty || !reads.isEmpty { sendSoon() }
+            }
             return
         }
         // NEWS_FAILED twice in a row: the batch itself may be what crashes the server, so it goes
@@ -212,7 +247,9 @@ struct NewsOutboxSnapshot: Codable {
             return
         }
         if failure.reason == .off {
-            // The gate closed: nothing will be taken. Keep the rows (24 h max) for when it opens.
+            // The gate closed: nothing will be taken. Keep the rows (24 h max) for when it opens, and
+            // ask again at most once a minute (new rows would otherwise send every second).
+            lastSendAt = CACurrentMediaTime() + 59
             endBackgroundTask()
             return
         }
@@ -230,6 +267,20 @@ struct NewsOutboxSnapshot: Codable {
         lastIds = []
         save()
         flush()
+    }
+
+    /// Sends once `wait` s have passed (1 s by default: the reads and events of that second go in one
+    /// batch). One waits at a time; nothing while a batch is out or a retry waits out its backoff
+    /// (those send again themselves).
+    private func sendSoon(after wait: Double = NewsEvents.soonDelay) {
+        guard soonTask == nil, retryTask == nil, !sending, uid != nil else { return }
+        let ep = epoch
+        soonTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.05, wait) * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.epoch == ep else { return }
+            self.soonTask = nil
+            self.flush()
+        }
     }
 
     private func trim() {
@@ -271,6 +322,8 @@ struct NewsOutboxSnapshot: Codable {
             retryTask?.cancel()
             retryTask = nil
         }
+        soonTask?.cancel()
+        soonTask = nil
         flush()
     }
 

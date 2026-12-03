@@ -38,16 +38,18 @@ enum NewsRoute: Hashable {
                               mid: mid)
     }
 
-    /// Reports `open_post`, closes swipes, sets the jump target and pushes `route(for:)`.
+    /// Reports `action` (`open_post`; `open_channel` when the channel itself was asked for), closes
+    /// swipes, sets the jump target and pushes `route(for:)`.
     ///
     /// The jump goes through `AppRouter.pendingMessageId`, read by the chat's ThreadView as it is built
     /// and by `PublicGroupSheet.init` (`focusMid`), so it is set BEFORE the push. One that is never spent
     /// (a refused or private page) is cleared after 10 s, the same clear ChannelService and
     /// PublicGroupSheet use, so it cannot land the next chat on a stranger's post. Back is the stack's own
     /// pop: the list under it is not rebuilt, so it returns where it was.
-    static func openPost(_ post: NewsPost, surface: NewsSurface, push: (NewsRoute) -> Void) {
+    static func openPost(_ post: NewsPost, surface: NewsSurface, action: NewsEventAction = .open_post,
+                         push: (NewsRoute) -> Void) {
         let dest = route(for: post)
-        NewsEvents.shared.report(NewsEvent(cid: post.channel.cid, mid: post.pos.mid, action: .open_post,
+        NewsEvents.shared.report(NewsEvent(cid: post.channel.cid, mid: post.pos.mid, action: action,
                                            surface: surface, recId: post.rec?.recId, rank: post.rec?.rank,
                                            t: Int64(Date().timeIntervalSince1970 * 1000),
                                            rid: UUID().uuidString))
@@ -90,7 +92,9 @@ enum NewsRoute: Hashable {
     /// Share (newsfeed SPEC 8.7, stage 3): the app's "Share with" sheet for the post's own link (its
     /// Copy Link and the round system-share button). Nothing for a `noForwarding` channel (the menu
     /// hides Share there too); no system share for `noSaving`. "Sent" lands as a toast on the list.
-    static func share(_ post: NewsPost, from: UIView) {
+    /// A share that happened reports `forward` (SPEC 6.7) with its kind: `copy_link`, `chat` (sent to
+    /// at least one chat) or `external` (the system share sheet finished); a closed sheet reports none.
+    static func share(_ post: NewsPost, surface: NewsSurface, from: UIView) {
         let cid = post.channel.cid
         let rules = NewsRestrictions.lookup(cid: cid)
         guard !rules.noForwarding, let link = NewsPostShare.link(for: post) else { return }
@@ -104,6 +108,15 @@ enum NewsRoute: Hashable {
             link: link, cid: cid, allowsSystemShare: !rules.noSaving,
             onSent: { text in
                 if let toastHost { NewsUndoToast.show(in: toastHost, text: text) }
+            },
+            onShared: { kind in
+                Task { @MainActor in
+                    NewsEvents.shared.report(NewsEvent(cid: post.channel.cid, mid: post.pos.mid, action: .forward,
+                                                       surface: surface, kind: kind, recId: post.rec?.recId,
+                                                       rank: post.rec?.rank,
+                                                       t: Int64(Date().timeIntervalSince1970 * 1000),
+                                                       rid: UUID().uuidString))
+                }
             },
             onClose: { weakHost?.dismiss(animated: false) }))
         presenter.present(host, animated: false)
@@ -156,6 +169,8 @@ private struct NewsShareSheetHost: View {
     let cid: String
     let allowsSystemShare: Bool
     let onSent: (String) -> Void
+    /// How the link left (`SendContactSheet.onShared`).
+    let onShared: (String) -> Void
     let onClose: () -> Void
     @State private var shown = false
 
@@ -164,8 +179,90 @@ private struct NewsShareSheetHost: View {
             .ignoresSafeArea()
             .sheet(isPresented: $shown, onDismiss: onClose) {
                 SendContactSheet(contactText: link, sourceCid: cid, allowsSystemShare: allowsSystemShare,
-                                 onSent: onSent)
+                                 onSent: onSent, onShared: onShared)
             }
             .onAppear { shown = true }
+    }
+}
+
+/// Times a media or article open from a News row the way `openLink` times a link (newsfeed SPEC 6.7):
+/// from the tap until the list is on top again. The screen that covers the list (the post's chat, the
+/// reader sheet) has to come within 2 s; when it comes later or never, the event goes out untimed. One
+/// open at a time: a new one sends the one before untimed.
+@MainActor final class NewsTimedOpen {
+    /// The covering screen must come within this long after the tap (s).
+    static let coverWait: Double = 2
+    /// How often the cover is checked (one window and presenter look, no work beyond it).
+    static let pollNs: UInt64 = 250_000_000
+    /// Still covered after this long: sent untimed (a screen left up for good) (s).
+    static let maxCovered: Double = 3600
+    private static var current: NewsTimedOpen?
+
+    private let post: NewsPost
+    private let action: NewsEventAction
+    private let kind: String?
+    private let surface: NewsSurface
+    /// true = the list is covered, false = it is on top, nil = the list is gone.
+    private let covered: () -> Bool?
+    private let tapAt = CACurrentMediaTime()
+    private var coverSeen = false
+    private var task: Task<Void, Never>?
+
+    private init(post: NewsPost, action: NewsEventAction, kind: String?, surface: NewsSurface,
+                 covered: @escaping () -> Bool?) {
+        self.post = post
+        self.action = action
+        self.kind = kind
+        self.surface = surface
+        self.covered = covered
+    }
+
+    static func start(_ action: NewsEventAction, post: NewsPost, kind: String?, surface: NewsSurface,
+                      covered: @escaping () -> Bool?) {
+        current?.finish(timed: false)
+        let open = NewsTimedOpen(post: post, action: action, kind: kind, surface: surface, covered: covered)
+        current = open
+        open.run()
+    }
+
+    private func run() {
+        task = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: NewsTimedOpen.pollNs)
+                guard !Task.isCancelled, let self else { return }
+                let waited = CACurrentMediaTime() - self.tapAt
+                guard let isCovered = self.covered() else {
+                    self.finish(timed: false)
+                    return
+                }
+                if !self.coverSeen {
+                    // One poll of slack: a cover that came at 2 s is first seen up to 0.25 s later.
+                    if isCovered, waited <= NewsTimedOpen.coverWait + Double(NewsTimedOpen.pollNs) / 1e9 {
+                        self.coverSeen = true
+                    } else if waited > NewsTimedOpen.coverWait {
+                        self.finish(timed: false)
+                        return
+                    }
+                } else if !isCovered {
+                    self.finish(timed: true)
+                    return
+                } else if waited > NewsTimedOpen.maxCovered {
+                    self.finish(timed: false)
+                    return
+                }
+            }
+        }
+    }
+
+    private func finish(timed: Bool) {
+        task?.cancel()
+        task = nil
+        if NewsTimedOpen.current === self { NewsTimedOpen.current = nil }
+        let ms: Int? = timed ? max(0, Int(((CACurrentMediaTime() - tapAt) * 1000).rounded())) : nil
+        NewsEvents.shared.report(NewsEvent(cid: post.channel.cid, mid: post.pos.mid, action: action,
+                                           surface: surface, kind: kind, recId: post.rec?.recId,
+                                           rank: post.rec?.rank, durationMs: ms,
+                                           t: Int64(Date().timeIntervalSince1970 * 1000),
+                                           rid: UUID().uuidString))
     }
 }

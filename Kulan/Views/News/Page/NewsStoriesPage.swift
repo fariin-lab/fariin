@@ -108,11 +108,12 @@ struct NewsStoriesPage: View {
         // A push, a tab switch or the page going away (flag off) all land here: the store stops its
         // foreground revalidation until the page is back. SPEC 6.2 [M20]'s foreground revalidate is
         // the store's own willEnterForeground observer, which only runs while `visible`. For you does
-        // the same, and every read in progress ends (SPEC 6.7).
+        // the same, and every read in progress ends (SPEC 6.7) and goes out at once with what waits.
         .onDisappear {
             NewsAddedStore.shared.disappear()
             NewsForYouStore.shared.disappear()
             NewsReadMetrics.shared.stop()
+            NewsEvents.shared.flushNow()
         }
         // The ••• menu lives above the `.searchable` and cannot read `isSearching`; it reads this copy
         // when a choice runs, so a focused EMPTY field blocks its morph too (ANIMATIONS 2.3).

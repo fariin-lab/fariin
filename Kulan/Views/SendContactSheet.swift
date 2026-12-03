@@ -65,6 +65,10 @@ struct SendContactSheet: View {
     /// Told what was sent and to whom, so the page underneath can say so. The sheet does not show it
     /// itself — it is closing, and a message that leaves with the thing it is about is not a message.
     var onSent: (String) -> Void = { _ in }
+    /// How the link left, for callers that count shares: "copy_link" (Copy Link), "chat" (a send that
+    /// reached at least one chat), "external" (the system share sheet finished). Not called when the
+    /// sheet closes with nothing shared.
+    var onShared: (String) -> Void = { _ in }
 
     /// ⛔ LIGHT MODE NEEDS DIFFERENT PAINT ON THE QUIET BUTTON, and this is the risk I flagged when
     /// the fill went from a blue wash to a neutral one (owner 2026-08-22: "in dark mode it is good,
@@ -153,7 +157,7 @@ struct SendContactSheet: View {
         //
         // `sending` still guards the button and the drag-to-dismiss, so a double tap cannot send
         // twice; it simply no longer draws anything.
-        .sheet(isPresented: $showSystemShare) { SystemShareSheet(items: systemShareFile.map { [$0] as [Any] } ?? (pictures.isEmpty ? [link] as [Any] : pictures as [Any])) }
+        .sheet(isPresented: $showSystemShare) { SystemShareSheet(items: systemShareFile.map { [$0] as [Any] } ?? (pictures.isEmpty ? [link] as [Any] : pictures as [Any]), onCompleted: { onShared("external") }) }
         .alert("Slow mode", isPresented: Binding(get: { slowNote != nil }, set: { if !$0 { slowNote = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(slowNote ?? "") }
@@ -491,6 +495,7 @@ struct SendContactSheet: View {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         dismiss()
         onSent("Link copied.")
+        onShared("copy_link")
     }
 
     /// Customize screenshot (owner 2026-11-13): nothing picked, so the button keeps the pictures.
@@ -593,6 +598,7 @@ struct SendContactSheet: View {
             let firstName = order.first { reached.contains($0.id) }.map { $0.displayName(me) } ?? "chat"
             onSent(photos.isEmpty ? Self.sentMessage(first: firstName, count: reached.count)
                                   : Self.screenshotSent(first: firstName, count: reached.count))
+            onShared("chat")
         }
     }
 
@@ -629,8 +635,16 @@ struct SendContactSheet: View {
 /// second one rather than a shared type nothing else asked for.
 struct SystemShareSheet: UIViewControllerRepresentable {
     let items: [Any]
+    /// Called when the person finished a share in the sheet (not when it was cancelled).
+    var onCompleted: (() -> Void)? = nil
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let onCompleted {
+            vc.completionWithItemsHandler = { _, completed, _, _ in
+                if completed { onCompleted() }
+            }
+        }
+        return vc
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }

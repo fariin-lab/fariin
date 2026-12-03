@@ -15,7 +15,7 @@ import UIKit
 ///   • Pass the post's vote: `let v = NewsForYouStore.shared.voteState(post)`, then
 ///     `liked: v == .liked, disliked: v == .disliked`, so the row shows it (a second Interesting on
 ///     a liked post takes the like back, and the checked row says so).
-///   • `onShare` -> `NewsOpenRouter.share(post, from: cell)`.
+///   • `onShare` -> `NewsOpenRouter.share(post, surface: surface, from: cell)`.
 ///   • In `willPerformPreviewActionForMenuWith`, call `commitPreview(animator, post:, surface:, push:)`.
 @MainActor enum NewsPostMenu {
     /// Share waits for the menu to close (ANIMATIONS 10.10).
