@@ -291,7 +291,10 @@ struct MainShell: View {
         // ⚠️ THE NOTE ABOVE ABOUT THE PLUS BEING KNOCKED OUT NO LONGER DESCRIBES THIS ICON. It
         // describes `ic_stories_fill`, which this line used to draw; it is kept because that asset
         // is still live on the Add Story menu items and the reasoning is still true of it.
-        Label { Text("Stories") } icon: { MenuIcon("ic_stories_stack_fill", size: 25) }
+        // Owner 2026-12-03: the tab is "News" once the News feed is on for this account (the page
+        // then holds channel posts AND friends' stories). Without it the page is stories only, so
+        // the old name stays. `NewsFeature.isOn` is live: the label follows the rollout.
+        Label { Text(NewsFeature.isOn ? "News" : "Stories") } icon: { MenuIcon("ic_stories_stack_fill", size: 25) }
     }
 
     /// ⛔ THE ICON ACTUALLY SWAPS NOW, AND THE OLD CODE ONLY LOOKED LIKE IT DID.
