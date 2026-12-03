@@ -1883,6 +1883,10 @@ enum NewsListRow: Hashable {
     /// The top inset with the search field open, when the remembered one is believable.
     private func restingTop() -> CGFloat {
         let base = collectionView.adjustedContentInset.top - hold
+        // While search is up the bar is pinned (its top row gone, the field in its place) and cannot
+        // fold: the list's top is the bar's bottom now. The remembered open-field inset is the
+        // folding bar's and put the results a field's height below (or under) the bar.
+        if searchLiveNow { return base }
         guard let rest = restingTopInset, rest > base, rest - base <= Self.searchDrawerMax else { return base }
         return rest
     }

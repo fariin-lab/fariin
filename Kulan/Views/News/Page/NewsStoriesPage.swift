@@ -162,7 +162,23 @@ struct NewsStoriesPage: View {
             // Under the bars, like the chat list's table, so the search field folds with the list
             // and the bar's glass has content under it.
             .ignoresSafeArea(.container, edges: [.top, .bottom])
+            // ⛔ TAP SEARCH -> THE STORY ROW SAT UNDER THE FIELD (owner 2026-12-03, second report,
+            // after fa8d0300e's place lock did not hold): the list is a hosted UIKit list under the
+            // bar, and while search opens its place is UIKit's correction plus ours, which can leave
+            // the Friends row behind the glass. A focused field with no text is a search page of its
+            // own, as the chat list's (`ChatSearchOverlay`) and a native results controller: the
+            // feed is covered edge to edge, so nothing sits under the bar whatever the list's
+            // offset. Typed text swaps the list to its results (which start at the bar's bottom).
+            .accessibilityHidden(searchCovers)
+            .overlay {
+                if searchCovers {
+                    Color(uiColor: .systemBackground).ignoresSafeArea()
+                }
+            }
     }
+
+    /// The field is up with nothing typed: the feed is covered (see `feed`).
+    private var searchCovers: Bool { isSearching && query.isEmpty }
 
     /// Search is up: the field is active or holds text (ANIMATIONS 2.3 blocks a mode TAP then).
     private var searchActive: Bool { isSearching || !query.isEmpty }
