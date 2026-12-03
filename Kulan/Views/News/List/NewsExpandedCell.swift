@@ -125,6 +125,12 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         forwardLabel.isUserInteractionEnabled = false
         forwardLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(forwardTapped)))
         root.addSubview(forwardLabel)
+        // The forward line's placeholder face is a fixed light or dark copy inside the text: drawn
+        // again when the mode changes (the words recolour on their own, the picture does not).
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: NewsExpandedCell, _: UITraitCollection) in
+            guard let title = cell.forwardPlaceholderTitle, !cell.forwardLabel.isHidden else { return }
+            cell.forwardLabel.attributedText = Self.forwardLine(title: title, face: cell.forwardPlaceholderFace())
+        }
 
         replyStrip.isHidden = true
         root.addSubview(replyStrip)
@@ -183,6 +189,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         onForward = nil
         forwardFaceTask?.cancel()
         forwardFaceTask = nil
+        forwardPlaceholderTitle = nil
         quoteCard.reset()
         onRowTap = nil
         onGalleryScroll = nil
@@ -262,6 +269,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
         forwardFaceTask?.cancel()
         forwardFaceTask = nil
+        forwardPlaceholderTitle = nil
         if let f = post.forwardedFrom, !f.isEmpty, shape.forward != nil {
             showForwardLine(post, title: f)
             forwardLabel.isHidden = false
@@ -442,17 +450,25 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             forwardLabel.attributedText = Self.forwardLine(title: title, face: hit)
             return
         }
-        // A text attachment draws its image as given: the placeholder's light / dark copy picked here.
-        let ph = AvatarPalette.channelPlaceholder(size: side)
-        let placeholder = ph?.imageAsset?.image(with: traitCollection) ?? ph
-        forwardLabel.attributedText = Self.forwardLine(title: title, face: placeholder)
+        forwardLabel.attributedText = Self.forwardLine(title: title, face: forwardPlaceholderFace(side: side))
+        forwardPlaceholderTitle = title
         guard let url, !url.isEmpty else { return }
         let id = post.id
         forwardFaceTask = Task { @MainActor [weak self] in
             let img = await NewsChannelFace.loadForwardFace(url, cid: source.cid)
             guard !Task.isCancelled, let self, let img, self.post?.id == id, !self.forwardLabel.isHidden else { return }
+            self.forwardPlaceholderTitle = nil
             self.forwardLabel.attributedText = Self.forwardLine(title: title, face: img)
         }
+    }
+
+    /// The forward line's title while it shows the placeholder face (nil once a photo is in).
+    private var forwardPlaceholderTitle: String?
+
+    /// A text attachment draws its image as given: the placeholder's light / dark copy picked here.
+    private func forwardPlaceholderFace(side: CGFloat = NewsChannelFace.forwardSide) -> UIImage? {
+        let ph = AvatarPalette.channelPlaceholder(size: side)
+        return ph?.imageAsset?.image(with: traitCollection) ?? ph
     }
 
     /// The source's name: the line's size, semibold (the owner's picture: one size, the name bold).
