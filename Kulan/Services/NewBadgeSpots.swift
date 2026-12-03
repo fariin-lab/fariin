@@ -128,5 +128,6 @@ enum NewBadgeSpots {
         // Feature rollout doors (owner 2026-12-03, FeatureRollout.swift).
         "news": Spot(title: "News feed", place: "Stories page > \"For you | Added\" switch"),
         "articles.write": Spot(title: "Write an article", place: "Channel > attach sheet > Article tile (admins)"),
+        "news.topics": Spot(title: "News topics", place: "Stories page > For you > topic chips row"),
     ]
 }

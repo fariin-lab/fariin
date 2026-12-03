@@ -25,6 +25,8 @@ struct NewsInterestsSnapshot: Codable, Equatable {
 
     var categories: [NewsCategory] = []
     var selected: [Int] = []
+    /// The For you topic chips in the server's order (2026-12-03); empty until the server sends them.
+    var topics: [NewsTopic] = []
     /// The block is never drawn while false or while `categories` is empty.
     var ready = false
     var isLoading = false
@@ -91,6 +93,7 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         saved = []
         categories = []
         selected = []
+        topics = []
         ready = false
         isLoading = false
     }
@@ -103,6 +106,7 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         saved = a.selected.filter { known.contains($0) }
         selected = saved
         ready = a.ready
+        topics = a.topics ?? []
         NewsForYouStore.shared.interestsChanged()
     }
 
@@ -138,9 +142,11 @@ struct NewsInterestsSnapshot: Codable, Equatable {
             saved = pick
             categories = answer.list.isEmpty ? categories : answer.list
             ready = answer.ready
+            if let t = answer.topics { topics = t }
             NewsForYouStore.shared.interestsChanged()
             NewsDisk.save(NewsInterestsSnapshot(answer: NewsInterestsAnswer(v: answer.v, list: categories,
-                                                                            selected: pick, ready: ready)),
+                                                                            selected: pick, ready: ready,
+                                                                            topics: topics)),
                           name: NewsInterestsSnapshot.name, uid: me)
             if NewsForYouStore.shared.postCount == 0 {
                 _ = await NewsForYouStore.shared.refresh(reason: .open)

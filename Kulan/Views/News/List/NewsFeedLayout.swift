@@ -148,6 +148,7 @@ enum NewsStatusMetrics {
         case .caughtUp: return "You're all caught up"
         case .error: return "Couldn't load posts"
         case .loadMoreFailed: return "Couldn't load more posts"
+        case .emptyTopic: return "No posts on this topic yet"
         }
     }
 
@@ -157,6 +158,7 @@ enum NewsStatusMetrics {
         case .emptyForYou: return "Refresh"
         case .caughtUp: return "Open Added"
         case .error, .loadMoreFailed: return "Retry"
+        case .emptyTopic: return "Show All"
         case .loadingSkeleton, .emptyAdded: return nil
         }
     }

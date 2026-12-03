@@ -580,6 +580,51 @@ enum NewsListRow: Hashable {
         r.reloadCurrent = { [weak self] in self?.reloadCurrent() }
         r.switchMode = { [weak self] m, animated in self?.switchMode(m, animated: animated) }
         r.switchSegment = { [weak self] s in self?.switchSegment(s) }
+        r.selectTopic = { [weak self] k in self?.selectTopic(k) }
+    }
+
+    /// Where All's place is kept while a topic chip is shown (the segment swap keeps "forYou").
+    private static let allTopicAnchorKey = "forYou.all"
+
+    /// TOPIC CHIP TAPPED (owner 2026-12-03). Like a segment swap without the shutter: a running mode
+    /// change lands (its pictures belong to the rows leaving), the pull drop goes back at once, an open
+    /// swipe closes; All's place is written down; the store puts All aside and the chip's feed starts
+    /// under the skeleton at the top. Back to All puts its rows and its place back.
+    func selectTopic(_ key: NewsTopicKey?) {
+        let store = NewsForYouStore.shared
+        guard key != store.topic else { return }
+        // Not on For you (the rollout closed while Added or a search is up): only the store moves.
+        guard isViewLoaded, case .feed(.forYou) = content, shutterTarget == nil else {
+            store.selectTopic(key)
+            return
+        }
+        finishMorph()
+        detachPull(instant: true)
+        // The pull's held answer belongs to the feed that is leaving.
+        holdChanges = false
+        pendingApply = false
+        pullOutcome = nil
+        searchLock = nil
+        endFreshBlock()
+        cascadeAt = nil
+        NewsSwipeController.openController?.close(animated: false)
+        fadingIds.removeAll()
+        returningIds.removeAll()
+        avatarReturnIds.removeAll()
+        if store.topic == nil { savedAnchors[Self.allTopicAnchorKey] = captureAnchor() }
+        store.selectTopic(key)
+        guard store.topic == key else { return }
+        applyRows(animated: false, preserve: false)
+        if key == nil, let a = savedAnchors[Self.allTopicAnchorKey], restore(a) {
+            // All, back where it was.
+        } else {
+            scrollToTopNow()
+        }
+        if key == nil { savedAnchors[Self.allTopicAnchorKey] = nil }
+        updateFloatingAvatars()
+        updatePill()
+        checkEdgesSoon()
+        reportReadSoon()
     }
 
     // MARK: Content
@@ -737,6 +782,7 @@ enum NewsListRow: Hashable {
             _ = f.toast
             _ = f.freshKeys
             _ = f.seenFresh
+            _ = f.topic
             let i = NewsInterestsStore.shared
             _ = i.categories
             _ = i.selected
@@ -887,7 +933,8 @@ enum NewsListRow: Hashable {
                 // overlap: one fading out while the other came in).
                 if f.isFillingFallback { return [] }
                 if f.firstLoadFailed { return [.status(.error)] }
-                if f.lastRefreshAt != nil { return [.status(.emptyForYou)] }
+                // A topic chip with nothing in it says so and offers All (2026-12-03).
+                if f.lastRefreshAt != nil { return [.status(f.topic == nil ? .emptyForYou : .emptyTopic)] }
                 return []
             }
             if f.loadMoreFailed { r.append(.status(.loadMoreFailed)) }
@@ -1507,6 +1554,9 @@ enum NewsListRow: Hashable {
         case (.feed(.forYou), .caughtUp):
             // "Open Added": the page's segment follows (SPEC 6.4 [M13]).
             selectSegment(.added)
+        case (.feed(.forYou), .emptyTopic):
+            // "Show All": the chip row follows the store.
+            selectTopic(nil)
         default:
             break
         }

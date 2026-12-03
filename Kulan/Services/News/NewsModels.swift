@@ -288,7 +288,8 @@ extension NewsPost {
     }
 }
 
-enum NewsStatus: Hashable { case loadingSkeleton, emptyForYou, emptyAdded, caughtUp, error, loadMoreFailed }
+/// `emptyTopic`: a topic chip's feed with nothing in it (2026-12-03).
+enum NewsStatus: Hashable { case loadingSkeleton, emptyForYou, emptyAdded, caughtUp, error, loadMoreFailed, emptyTopic }
 
 struct NewsHiddenState: Hashable {
     enum Phase: Hashable { case asking, channelHidden, postHidden }
@@ -330,6 +331,68 @@ struct NewsCategory: Codable, Hashable, Identifiable {
     let id: Int
     let title: String
     let emoji: String
+}
+
+/// WHICH TOPIC CHIP (owner 2026-12-03): a category id (the server's `newsCategory`, 1-99), or every
+/// post with a video. On the wire (`newsForYou.topic`, `newsInterests.topics[].id`) an Int or "video".
+enum NewsTopicKey: Hashable, Codable {
+    case category(Int)
+    case video
+
+    static let videoWire = "video"
+
+    /// The wire value read leniently: nil for anything else.
+    init?(wire v: Any?) {
+        if let s = v as? String {
+            guard s == NewsTopicKey.videoWire else { return nil }
+            self = .video
+            return
+        }
+        guard let n = NewsWire.int(v), n > 0, n < 100 else { return nil }
+        self = .category(n)
+    }
+
+    /// The value sent to the server.
+    var wire: Any {
+        switch self {
+        case .category(let n): return n
+        case .video: return NewsTopicKey.videoWire
+        }
+    }
+
+    /// A stable text key (anchors, identities).
+    var key: String {
+        switch self {
+        case .category(let n): return "c\(n)"
+        case .video: return NewsTopicKey.videoWire
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let n = try? c.decode(Int.self), n > 0, n < 100 {
+            self = .category(n)
+        } else if let s = try? c.decode(String.self), s == NewsTopicKey.videoWire {
+            self = .video
+        } else {
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "not a topic")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .category(let n): try c.encode(n)
+        case .video: try c.encode(NewsTopicKey.videoWire)
+        }
+    }
+}
+
+/// One chip of the For you topic row, in the server's order (config/newsCategories.topics).
+struct NewsTopic: Codable, Hashable, Identifiable {
+    let key: NewsTopicKey
+    let title: String
+    var id: String { key.key }
 }
 
 enum NewsEventAction: String, Codable {

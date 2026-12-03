@@ -9,7 +9,7 @@ import FirebaseFirestore
 //   rollout:   { <key>: { state: "off"|"limited"|"all", users: [uid], plusOnly: Bool,
 //                         countries: ["SO", ...], percent: 0-100 } }
 //   The "New" pill on each feature's door is an ordinary NewBadgeSpots spot ("news",
-//   "articles.write"), set in the panel like every other spot.
+//   "articles.write", "news.topics"), set in the panel like every other spot.
 //
 // The rule, the same on the server (keep the two in step):
 //   • "all"      -> on for everyone.
@@ -30,6 +30,9 @@ enum FeatureKey: String, CaseIterable {
     case news
     /// Writing articles in a channel (`ArticleFeature`).
     case articles
+    /// The topic chips on News For you (`NewsTopicChips`), 2026-12-03. The server checks the same rule
+    /// before it filters by a topic.
+    case newsTopics
 }
 
 /// One feature's rule, as the panel wrote it. Anything unexpected reads as the closed choice.

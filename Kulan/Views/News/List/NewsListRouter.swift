@@ -13,6 +13,9 @@ import Observation
     @ObservationIgnored var switchMode: (NewsDisplayMode, Bool) -> Void = { _, _ in }
     /// Runs the shutter, saves the outgoing segment's offset and restores the incoming one.
     @ObservationIgnored var switchSegment: (NewsSegment) -> Void = { _ in }
+    /// A topic chip tapped (nil = All, 2026-12-03): the list lands a running mode change and the pull
+    /// drop, keeps All's place, then For you loads the chip's feed under its skeleton.
+    @ObservationIgnored var selectTopic: (NewsTopicKey?) -> Void = { _ in }
     /// True while the segment shutter runs; the page disables the mode button. Only the list sets it.
     private(set) var isTransitioning: Bool = false
 
