@@ -17,8 +17,8 @@ import CoreImage
 //
 // ⛔ OUR PICKER, NOT APPLE'S, AND THE PHOTO FLIES — owner 2026-10-18: "do not open Apple's default
 // Photo Library. Use our existing custom photo library sheet, the one I am using in story." The
-// sheet is `StoryLibraryPicker` (photos AND videos, the Videos album included, unless the sticker
-// panel turns `createVideo` off; owner 2026-12-03). The picked photo zooms out of its tile onto the
+// sheet is `StoryLibraryPicker` (photos AND videos, the Videos album included, when the sticker
+// panel's `createVideo` is on for everyone or for this account; owner 2026-12-03). The picked photo zooms out of its tile onto the
 // Save page through `MediaOpen.fly` with the attach editor's own numbers, and the X or a drag down
 // flies it back into the same tile through `MediaDismissHost`, as the attach editor closes. The
 // picker stays under the Save page the whole time, so X still lands back on the library.

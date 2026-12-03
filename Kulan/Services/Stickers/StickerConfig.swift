@@ -5,11 +5,11 @@ import FirebaseFirestore
 //
 // One document, `config/stickers` (signed-in read, written only by the admin panel):
 //   { host: "<sticker host name>", flags: { createVideo, publish, popular, search, strips } }
-// Every flag is OFF until the panel turns it on, EXCEPT createVideo, and each one can be turned off
-// again without an app update (SPEC 10 #25):
-//   • createVideo (ON unless the panel writes false; owner 2026-12-03, "still not seeing the video
-//     folder"): off = the maker offers photos only. Making a video sticker needs no server: the
-//     sticker is kept on the phone and a send without the library goes the per-message way (R42);
+// Every flag is OFF until the panel turns it on, and each one can be turned off again without an app
+// update (SPEC 10 #25):
+//   • createVideo off: the maker offers photos only (no Videos album, no videos in Recents).
+//     `createVideoUsers` (uids, missing = none) turns it on for those accounts only while the switch
+//     is off: the owner's test door (owner 2026-12-03, "still not seeing the video folder");
 //   • publish off: a sticker the server picked for the owner's Popular queue is not sent (SPEC 17:
 //     there is no user "Share to Popular"; only owner-approved stickers show in Popular);
 //   • popular off: no Popular icon tab ("Don't show in Popular" stays while `publish` is on);
@@ -23,7 +23,10 @@ final class StickerConfig {
     private init() { state = Self.loadSaved() }
 
     struct Flags: Equatable, Codable {
-        var createVideo = true
+        var createVideo = false
+        /// Accounts that get `createVideo` while it is off for everyone. Optional so a copy saved
+        /// on disk by an older build still decodes.
+        var createVideoUsers: [String]? = nil
         var publish = false
         var popular = false
         var search = false
@@ -70,7 +73,9 @@ final class StickerConfig {
         var next = Saved()
         if let h = d["host"] as? String { next.host = Self.cleanHost(h) }
         let f = d["flags"] as? [String: Any] ?? [:]
-        next.flags.createVideo = f["createVideo"] as? Bool ?? true
+        next.flags.createVideo = f["createVideo"] as? Bool ?? false
+        let testers = ((f["createVideoUsers"] as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
+        next.flags.createVideoUsers = testers.isEmpty ? nil : testers
         next.flags.publish = f["publish"] as? Bool ?? false
         next.flags.popular = f["popular"] as? Bool ?? false
         next.flags.search = f["search"] as? Bool ?? false
@@ -115,8 +120,14 @@ final class StickerConfig {
 
 /// The doors of the new sticker surfaces, one place (feature flag for every new screen and path).
 enum StickerFeatures {
-    /// The maker may pick a video (on unless `config/stickers` says `createVideo: false`).
-    static var createVideo: Bool { StickerConfig.shared.flags.createVideo }
+    /// The maker may pick a video: on for everyone, or for the accounts in `createVideoUsers`.
+    static var createVideo: Bool {
+        let f = StickerConfig.shared.flags
+        if f.createVideo { return true }
+        guard let users = f.createVideoUsers, !users.isEmpty else { return false }
+        let me = ChatService.uid
+        return !me.isEmpty && users.contains(me)
+    }
     /// A picked sticker's copy may go to the owner's approval queue (SPEC 17; the server still decides).
     static var publish: Bool { StickerConfig.shared.flags.publish }
     /// The Popular tab in the sticker keyboard.
