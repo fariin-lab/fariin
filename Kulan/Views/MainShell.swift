@@ -2664,18 +2664,6 @@ struct ChatsView: View {
         }
     }
 
-    /// ⛔ THE MENU DOES NOT LIST THE FOLDERS — owner, 2026-11-20: the tabs are the folders, and
-    /// they come by themselves with the first folder. With folders to show, this one row under the
-    /// menu's filters shows or hides the tab row (hidden = All Chats). A property
-    /// of its own to keep `avatarMenu` inside the type-checker's budget.
-    private var folderTabsToggle: some View {
-        let hidden = chatFolders.tabsHidden
-        // Smooth, not a pop (owner 2026-11-20): the bar slides and fades, the list follows.
-        return Button { withAnimation(.smooth(duration: 0.32)) { chatFolders.setTabsHidden(!hidden) } } label: {
-            Label { Text(hidden ? "Show Tabs" : "Hide Tabs") } icon: { MenuIcon("ic_tabs") }
-        }
-    }
-
     /// The Plus chat folder tabs over the list (owner 2026-11-19): only while folders are in use,
     /// hidden while searching, dimmed in Select mode. Everyone else gets nothing here.
     ///
@@ -2825,7 +2813,9 @@ struct ChatsView: View {
             // means "a group" with (New Group in the compose sheet, the My Friends story audience);
             // he has no drawing of his own for it and asked for the one that already fits.
             menuFilterSection
-            if chatFolders.hasFolders { folderTabsToggle }
+            // ⛔ NO "HIDE TABS / SHOW TABS" ROW — owner 2026-12-03: no one-tap hide. The menu does not
+            // list the folders either (owner 2026-11-20); to drop the tabs, delete the folders on the
+            // Tabs page.
             // Only while the Archived Chats row is hidden (owner 2026-11-29): the second way back to
             // the archive besides a pull down at the top of the list. Not when nothing is archived:
             // the row would not show anyway.

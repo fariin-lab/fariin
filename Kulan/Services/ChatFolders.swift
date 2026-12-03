@@ -319,20 +319,14 @@ final class ChatFoldersStore {
         return out
     }
 
-    /// Hidden from the Chats menu. Per account on this phone; default shown.
+    /// ⛔ ALWAYS SHOWN NOW — owner 2026-12-03: the Chats menu's one-tap "Hide Tabs" is gone. Someone
+    /// who does not want tabs deletes the folders on the Tabs page. Kept (always false) so `active`
+    /// and the menu filters read the same as before.
     private(set) var tabsHidden = false
 
-    func setTabsHidden(_ hidden: Bool) {
-        guard tabsHidden != hidden else { return }
-        tabsHidden = hidden
-        // Hidden tabs: the list is All Chats, never a folder that cannot be seen.
-        if hidden, selectedId != ChatFolder.allChats.id {
-            selectedId = ChatFolder.allChats.id
-            writeCache()
-        }
-        if let uid { UserDefaults.standard.set(hidden, forKey: Self.tabsHiddenKey(uid)) }
-    }
-
+    /// The old per-account "hidden" switch from that menu row. Read nowhere now: it is deleted when
+    /// the account loads, so anyone who hid the tabs before gets them back with no way left to hide
+    /// them in one tap.
     private static func tabsHiddenKey(_ uid: String) -> String { "chatFolderTabs.hidden." + uid }
 
     /// The chosen folder, nil for All Chats or while folders are not in use.
@@ -390,7 +384,8 @@ final class ChatFoldersStore {
         // The chosen tab lives in memory only (owner 2026-11-20, tabs redesign): every launch and
         // every account switch opens on All Chats.
         selectedId = ChatFolder.allChats.id
-        tabsHidden = UserDefaults.standard.bool(forKey: Self.tabsHiddenKey(me))
+        tabsHidden = false
+        UserDefaults.standard.removeObject(forKey: Self.tabsHiddenKey(me))
         dirty = cached?.dirty ?? false
         base = cached?.base ?? []
         baseAt = cached?.baseAt
