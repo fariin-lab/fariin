@@ -37,6 +37,9 @@ struct NewsQuoteCardPlan {
     /// nil when the post has no words to show.
     let body: CGRect?
     let bodyAttr: NSAttributedString?
+    /// The quoted post has a picture (owner 2026-12-03, "B for everything"): a grey "Photo" line
+    /// under its words instead of the picture. nil = no picture.
+    var photoNote: CGRect? = nil
     var cornerRadius: CGFloat { picture == nil ? NewsQuoteCardPlan.radiusText : NewsQuoteCardPlan.radiusPicture }
 
     static let padText: CGFloat = 12
@@ -85,7 +88,12 @@ enum NewsQuoteParts {
     /// The full row's quote card at `width` (`NewsQuoteCardPlan`).
     static func cardPlan(_ q: NewsQuote, width: CGFloat) -> NewsQuoteCardPlan {
         let w = max(1, width)
-        let hasPicture = q.image != nil
+        // ⛔ OWNER 2026-12-03: "B for everything". Every quote is the plain outline box, never the
+        // picture card (C). A quoted picture shows as a grey "Photo" line under the words (the
+        // words then take at most two lines, so the box stays within three). The C geometry stays
+        // in `NewsQuoteCardPlan` unused, in case he asks for it back.
+        let hasPicture = false
+        let quotedPhoto = q.image != nil
         let pad = hasPicture ? NewsQuoteCardPlan.padPicture : NewsQuoteCardPlan.padText
         let x = hasPicture ? pad + NewsQuoteCardPlan.pictureSide + NewsQuoteCardPlan.pictureGap : pad
         let textW = NewsQuoteCardPlan.textWidth(w, picture: hasPicture)
@@ -106,15 +114,24 @@ enum NewsQuoteParts {
             let pitch = NewsQuoteCardPlan.pitch
             let a = NSAttributedString(string: words, attributes: NewsExpandedText.attributes(
                 font: NewsQuoteCardPlan.bodyFont, pitch: pitch, rtl: NewsCompactText.isRightToLeft(words), color: ink))
-            lines = min(NewsQuoteCardPlan.maxLines, NewsExpandedText.lineCount(a, width: textW, pitch: pitch))
+            let cap = quotedPhoto ? NewsQuoteCardPlan.maxLines - 1 : NewsQuoteCardPlan.maxLines
+            lines = min(cap, NewsExpandedText.lineCount(a, width: textW, pitch: pitch))
             bodyAttr = a
             body = CGRect(x: x, y: avatar.maxY + NewsQuoteCardPlan.bodyGap, width: textW, height: CGFloat(lines) * pitch)
         }
+        var photoNote: CGRect?
+        if quotedPhoto {
+            photoNote = CGRect(x: x, y: avatar.maxY + NewsQuoteCardPlan.bodyGap + CGFloat(lines) * NewsQuoteCardPlan.pitch,
+                               width: textW, height: NewsQuoteCardPlan.pitch)
+            lines += 1
+        }
         let picture = hasPicture ? CGRect(x: pad, y: pad, width: NewsQuoteCardPlan.pictureSide,
                                           height: NewsQuoteCardPlan.pictureSide) : nil
-        return NewsQuoteCardPlan(size: CGSize(width: w, height: NewsQuoteCardPlan.height(lines: lines, picture: hasPicture)),
-                                 picture: picture, avatar: avatar, name: name, nameAttr: nameAttr,
-                                 body: body, bodyAttr: bodyAttr)
+        var plan = NewsQuoteCardPlan(size: CGSize(width: w, height: NewsQuoteCardPlan.height(lines: lines, picture: hasPicture)),
+                                     picture: picture, avatar: avatar, name: name, nameAttr: nameAttr,
+                                     body: body, bodyAttr: bodyAttr)
+        plan.photoNote = photoNote
+        return plan
     }
 
     /// The Compact row's quote: the chat's reply box naming the quoted channel (and its seal), its
@@ -173,6 +190,7 @@ final class NewsQuoteCardView: UIView {
     private let avatar = RowAvatarView()
     private let nameLabel = UILabel()
     private let bodyLabel = UILabel()
+    private let photoLabel = UILabel()
     var onTap: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -191,6 +209,11 @@ final class NewsQuoteCardView: UIView {
         addSubview(nameLabel)
         bodyLabel.numberOfLines = NewsQuoteCardPlan.maxLines
         addSubview(bodyLabel)
+        photoLabel.text = "Photo"
+        photoLabel.font = NewsQuoteCardPlan.bodyFont.withSize(14)
+        photoLabel.textColor = .secondaryLabel
+        photoLabel.isHidden = true
+        addSubview(photoLabel)
         isAccessibilityElement = false
         applyOutline()
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) {
@@ -229,12 +252,20 @@ final class NewsQuoteCardView: UIView {
         if let r = plan.body, let a = plan.bodyAttr {
             bodyLabel.isHidden = false
             bodyLabel.frame = r
+            // Two lines when a "Photo" line follows, else three: the "…" lands on the last one.
+            bodyLabel.numberOfLines = max(1, Int((r.height / NewsQuoteCardPlan.pitch).rounded()))
             bodyLabel.attributedText = a
             // Set after the text: the label puts it on the text, so the third line ends in "…".
             bodyLabel.lineBreakMode = .byTruncatingTail
         } else {
             bodyLabel.isHidden = true
             bodyLabel.attributedText = nil
+        }
+        if let r = plan.photoNote {
+            photoLabel.isHidden = false
+            photoLabel.frame = r
+        } else {
+            photoLabel.isHidden = true
         }
     }
 
