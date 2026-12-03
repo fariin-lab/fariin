@@ -40,6 +40,11 @@ struct NewsToast: Identifiable, Equatable {
 ///   5 s and still applies a late answer.
 /// - Votes, hides and unhides go through `NewsVoteQueue` (sent at once, in order).
 /// - Stamped with its account: an answer for another account is dropped.
+/// - TOPIC CHIPS (owner 2026-12-03): `selectTopic` puts All's rows and paging aside untouched and
+///   loads the chip's own feed (`newsForYou` with `topic`, first page as a restore, then refresh / load
+///   more as usual), never written to disk. All (or the same chip again) gives All's rows back as they
+///   were. Not saved: every launch starts on All. A server that answers a topic call as All (the
+///   rollout is off for this account) sends the list back to All and hides the row (`topicsRefused`).
 @MainActor @Observable final class NewsForYouStore {
     static let shared = NewsForYouStore()
     /// First load / refresh size and load-more size (SPEC 6.4).
@@ -84,6 +89,10 @@ struct NewsToast: Identifiable, Equatable {
     /// Votes cast on this phone, by pk.
     var votes: [String: NewsVoteState] = [:]
     var toast: NewsToast? = nil
+    /// The topic chip on; nil = All.
+    var topic: NewsTopicKey? = nil
+    /// The server answered a topic call as All this session: the chip row stays hidden.
+    var topicsRefused = false
 
     /// Posts in the list now.
     var postCount: Int {
@@ -108,6 +117,21 @@ struct NewsToast: Identifiable, Equatable {
     @ObservationIgnored private var hiddenKeyOrder: [String] = []
     @ObservationIgnored private var voteOrder: [String] = []
     @ObservationIgnored private var observing = false
+    /// Changes on every topic switch: an answer asked for the feed shown before is dropped.
+    @ObservationIgnored private var feedGen = 0
+    /// All's list while a topic is shown, exactly as it was.
+    @ObservationIgnored private var allStash: AllStash?
+
+    private struct AllStash {
+        var core: [NewsItem]
+        var exhausted: Bool
+        var caughtUp: Bool
+        var firstLoadFailed: Bool
+        var loadMoreFailed: Bool
+        var lastRefreshAt: Date?
+        var fallbackActive: Bool
+        var hadCache: Bool
+    }
 
     // MARK: - Showing
 
@@ -167,6 +191,72 @@ struct NewsToast: Identifiable, Equatable {
         if expandedPosts.contains(post.pk) { expandedPosts.remove(post.pk) } else { expandedPosts.insert(post.pk) }
     }
 
+    // MARK: - Topic chips (2026-12-03)
+
+    /// Shows `key`'s feed (nil = All). The list shows its skeleton until the chip's first page is in;
+    /// All comes back with the rows, paging and state it had. The list calls this (it lands a running
+    /// mode change and the pull drop first).
+    func selectTopic(_ key: NewsTopicKey?) {
+        guard ensureAccount() != nil, didLoadSnapshot, key != topic else { return }
+        feedGen += 1
+        giveBackTask?.cancel()
+        giveBackTask = nil
+        if topic == nil {
+            // During a reload the old rows are All's real ones.
+            allStash = AllStash(core: reloadStash ?? core, exhausted: exhausted, caughtUp: caughtUp,
+                                firstLoadFailed: firstLoadFailed, loadMoreFailed: loadMoreFailed,
+                                lastRefreshAt: lastRefreshAt, fallbackActive: fallbackActive, hadCache: hadCache)
+        }
+        reloadStash = nil
+        topic = key
+        isRefreshing = false
+        isLoadingMore = false
+        isFillingFallback = false
+        leavingIds = []
+        freshKeys = []
+        seenFresh = []
+        if key != nil {
+            core = []
+            exhausted = false
+            caughtUp = false
+            firstLoadFailed = false
+            loadMoreFailed = false
+            lastRefreshAt = nil
+            fallbackActive = false
+            publish()
+            Task { @MainActor [weak self] in _ = await self?.refresh(reason: .open) }
+        } else {
+            if let s = allStash {
+                // Anything hidden while the topic was on stays hidden in All too.
+                core = s.core.filter { item in
+                    switch item {
+                    case .post(let p): return !hiddenChannels.contains(p.channel.cid) && !hiddenPostKeys.contains(p.pk)
+                    case .hidden: return false
+                    default: return true
+                    }
+                }
+                exhausted = s.exhausted
+                caughtUp = s.caughtUp
+                firstLoadFailed = s.firstLoadFailed
+                loadMoreFailed = s.loadMoreFailed
+                lastRefreshAt = s.lastRefreshAt
+                fallbackActive = s.fallbackActive
+                hadCache = s.hadCache
+            }
+            allStash = nil
+            saveCache()
+            publish()
+            if visible { runOpenRule() }
+        }
+    }
+
+    /// The server filtered by something other than what was asked (the rollout is off for this
+    /// account): back to All, and the row hides for the rest of the session.
+    private func topicRefused() {
+        topicsRefused = true
+        selectTopic(nil)
+    }
+
     // MARK: - Loading
 
     func loadMore() {
@@ -175,13 +265,20 @@ struct NewsToast: Identifiable, Equatable {
         isLoadingMore = true
         loadMoreFailed = false
         let ep = epoch
+        let fg = feedGen
+        let asked = topic
         Task { @MainActor [weak self] in
             var page: NewsForYouPage? = nil
             do {
-                page = try await NewsAPI.forYou(refresh: false, restore: false, limit: NewsForYouStore.moreSize)
+                page = try await NewsAPI.forYou(refresh: false, restore: false, limit: NewsForYouStore.moreSize,
+                                                topic: asked)
             } catch {}
-            guard let self, self.epoch == ep, self.uid == me else { return }
+            guard let self, self.epoch == ep, self.feedGen == fg, self.uid == me else { return }
             self.isLoadingMore = false
+            if let page, page.topic != asked {
+                self.topicRefused()
+                return
+            }
             guard let page else {
                 self.loadMoreFailed = true
                 self.publish()
@@ -206,6 +303,8 @@ struct NewsToast: Identifiable, Equatable {
         let wasFallback = fallbackActive
         let first = (postCount == 0 || wasFallback) && (reloadStash?.isEmpty ?? true)
         let ep = epoch
+        let fg = feedGen
+        let asked = topic
         isRefreshing = true
         if first { firstLoadFailed = false }
         if reason != .open {
@@ -222,17 +321,24 @@ struct NewsToast: Identifiable, Equatable {
         var failure: NewsError? = nil
         for attempt in 0..<2 {
             do {
-                page = try await NewsAPI.forYou(refresh: !first, restore: first && !hadCache, limit: NewsForYouStore.pageSize)
+                // A chip keeps no disk copy: its first page is always a restore (its recent posts again).
+                page = try await NewsAPI.forYou(refresh: !first, restore: first && (!hadCache || asked != nil),
+                                                limit: NewsForYouStore.pageSize, topic: asked)
                 failure = nil
             } catch {
                 failure = NewsError(error)
             }
             // NEWS_RETRY (no pool yet, build busy): once more after 2 s.
-            guard attempt == 0, failure?.isServerRetry == true, epoch == ep else { break }
+            guard attempt == 0, failure?.isServerRetry == true, epoch == ep, feedGen == fg else { break }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard epoch == ep else { break }
+            guard epoch == ep, feedGen == fg else { break }
         }
-        guard epoch == ep, uid == me, Auth.auth().currentUser?.uid == me else { return .failed }
+        guard epoch == ep, feedGen == fg, uid == me, Auth.auth().currentUser?.uid == me else { return .failed }
+        if let page, page.topic != asked {
+            isRefreshing = false
+            topicRefused()
+            return .failed
+        }
         isRefreshing = false
         giveBackTask?.cancel()
         giveBackTask = nil
@@ -242,8 +348,9 @@ struct NewsToast: Identifiable, Equatable {
             core = base
             if first, postCount == 0 { firstLoadFailed = true }
             publish()
-            // The server could not answer: the phone's own pick rather than an error page.
-            if first, postCount == 0 { await fillFallback(me, ep) }
+            // The server could not answer: the phone's own pick rather than an error page (All only;
+            // a chip's own error row offers Retry).
+            if first, postCount == 0, asked == nil { await fillFallback(me, ep) }
             return .failed
         }
         lastRefreshAt = Date()
@@ -273,7 +380,7 @@ struct NewsToast: Identifiable, Equatable {
         // ⛔ NEVER THE BARE EMPTY PAGE WHILE POSTS EXIST (owner 2026-12-03, "No posts for you yet /
         // Refresh"). The server's pick came back empty (channels not tagged yet, or every listed
         // channel is the reader's own): the phone fills For you itself (`fillFallback`).
-        if postCount == 0 { await fillFallback(me, ep) }
+        if postCount == 0, asked == nil { await fillFallback(me, ep) }
         if reason == .pull, r.added == 0, !fallbackActive {
             show(NewsToast(text: "No new posts right now"))
         }
@@ -301,14 +408,15 @@ struct NewsToast: Identifiable, Equatable {
     /// empty. No load more (`exhausted`), never written to the disk copy, and the next refresh asks
     /// the server again as a first load.
     private func fillFallback(_ me: String, _ ep: Int) async {
+        let fg = feedGen
         isFillingFallback = true
-        defer { if epoch == ep { isFillingFallback = false } }
+        defer { if epoch == ep, feedGen == fg { isFillingFallback = false } }
         // The channel lists answer a moment after launch: wait up to 3 s for them.
         var snap = NewsAddedSources.snapshot(me: me)
         var waited = 0
         while !snap.loaded, waited < 6 {
             try? await Task.sleep(nanoseconds: 500_000_000)
-            guard epoch == ep, uid == me else { return }
+            guard epoch == ep, feedGen == fg, uid == me else { return }
             snap = NewsAddedSources.snapshot(me: me)
             waited += 1
         }
@@ -348,7 +456,7 @@ struct NewsToast: Identifiable, Equatable {
             }
             for await list in group { found.append(contentsOf: list) }
         }
-        guard epoch == ep, uid == me, postCount == 0 || fallbackActive else { return }
+        guard epoch == ep, feedGen == fg, topic == nil, uid == me, postCount == 0 || fallbackActive else { return }
         let keep = found.filter { !hiddenChannels.contains($0.channel.cid) && !hiddenPostKeys.contains($0.pk) }
         let ranked = NewsForYouFallbackRank.rank(keep, nowMs: NewsTime.nowMs(), max: Self.fallbackMax)
         guard !ranked.isEmpty else { return }
@@ -631,6 +739,10 @@ struct NewsToast: Identifiable, Equatable {
         hiddenChannelList = []
         votes = [:]
         toast = nil
+        topic = nil
+        topicsRefused = false
+        allStash = nil
+        feedGen += 1
     }
 
     // MARK: - Private
@@ -712,7 +824,7 @@ struct NewsToast: Identifiable, Equatable {
         var out = core
         if !NewsInterestsStore.shared.showsBlock { out.removeAll(where: NewsForYouMerge.isInterests) }
         let posts = postCount
-        if caughtUp, posts < NewsForYouStore.caughtUpBelow, !isRefreshing, !firstLoadFailed, reloadStash == nil {
+        if caughtUp, topic == nil, posts < NewsForYouStore.caughtUpBelow, !isRefreshing, !firstLoadFailed, reloadStash == nil {
             out.append(.status(.caughtUp))
         }
         if out != items { items = out }
@@ -817,7 +929,8 @@ struct NewsToast: Identifiable, Equatable {
 
     private func saveCache() {
         // The phone's own pick is never kept as if the server had sent it.
-        guard let uid, didLoadSnapshot, !fallbackActive else { return }
+        // A topic chip's rows never go to disk (the disk copy is All's).
+        guard let uid, didLoadSnapshot, !fallbackActive, topic == nil else { return }
         // During a reload the old rows are what the disk keeps.
         let rows = reloadStash ?? core
         NewsDisk.save(NewsForYouSnapshot.make(items: rows, hiddenChannels: hiddenChannels,

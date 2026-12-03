@@ -101,6 +101,9 @@ struct NewsForYouPage {
     var exhausted: Bool
     var caughtUp: Bool
     var serverNow: Int64?
+    /// The topic the server filtered by (2026-12-03); nil = All (no topic asked, or the rollout is off
+    /// for this account, in which case the server ignored the one asked for).
+    var topic: NewsTopicKey? = nil
 
     var posts: [NewsPost] {
         items.compactMap { if case .post(let p) = $0 { return p } else { return nil } }
@@ -128,6 +131,10 @@ struct NewsInterestsAnswer: Codable, Equatable {
     /// The server's hidden channels (newsInterests without `set`, oldest first, ids only), nil when
     /// the answer has none. Seeds the Hidden Channels page after a reinstall or on another phone.
     var hidden: [String]? = nil
+    /// The For you topic chips in order (2026-12-03); nil from a server or a disk copy before them.
+    var topics: [NewsTopic]? = nil
+    /// The server's rollout answer for the chips (`newsTopics`); nil when it did not say.
+    var topicsOn: Bool? = nil
 }
 
 /// One `newsSign` answer row (SPEC 5.7).
@@ -265,7 +272,8 @@ enum NewsWire {
         return NewsForYouPage(recId: recId, items: items, gone: gone,
                               exhausted: NewsPostFilter.flag(d["exhausted"]),
                               caughtUp: NewsPostFilter.flag(d["caughtUp"]),
-                              serverNow: int(d["serverNow"]).map { Int64($0) })
+                              serverNow: int(d["serverNow"]).map { Int64($0) },
+                              topic: NewsTopicKey(wire: d["topic"]))
     }
 
     static func interests(_ d: [String: Any]) -> NewsInterestsAnswer {
@@ -283,8 +291,18 @@ enum NewsWire {
                 return cid
             }
         }
+        // `topics: [{id: Int | "video", title}]` (2026-12-03); absent = nil.
+        let topics: [NewsTopic]? = (d["topics"] as? [Any]).map { rows in
+            var seen = Set<NewsTopicKey>()
+            return rows.compactMap { row -> NewsTopic? in
+                guard let r = row as? [String: Any], let key = NewsTopicKey(wire: r["id"]), let title = string(r["title"]),
+                      seen.insert(key).inserted else { return nil }
+                return NewsTopic(key: key, title: title)
+            }
+        }
+        let topicsOn: Bool? = d["topicsOn"] == nil ? nil : NewsPostFilter.flag(d["topicsOn"])
         return NewsInterestsAnswer(v: int(d["v"]) ?? 0, list: list, selected: selected,
-                                   ready: NewsPostFilter.flag(d["ready"]), hidden: hidden)
+                                   ready: NewsPostFilter.flag(d["ready"]), hidden: hidden, topics: topics, topicsOn: topicsOn)
     }
 
     /// The signed links of article covers in a `newsForYou` answer (`card.coverUrl` / `card.exp` next
@@ -341,7 +359,9 @@ enum NewsWire {
 
     /// `newsForYou` (SPEC 5.3). `query` = post search (refresh / restore ignored, limit <= 50).
     /// Feed calls carry the phone's 2-letter region for the server's country bonus.
-    static func forYou(refresh: Bool, restore: Bool, query: String? = nil, limit: Int) async throws -> NewsForYouPage {
+    /// `topic`: a topic chip's feed (2026-12-03); the answer's `topic` says whether the server used it.
+    static func forYou(refresh: Bool, restore: Bool, query: String? = nil, limit: Int,
+                       topic: NewsTopicKey? = nil) async throws -> NewsForYouPage {
         var data: [String: Any] = [:]
         if let query {
             data["query"] = query
@@ -350,6 +370,7 @@ enum NewsWire {
             data["limit"] = min(max(limit, 1), 100)
             if refresh { data["refresh"] = true }
             if restore { data["restore"] = true }
+            if let topic { data["topic"] = topic.wire }
             if let region = Locale.current.region?.identifier, region.count == 2 { data["country"] = region }
         }
         let d = try await call("newsForYou", data, timeout: 60)

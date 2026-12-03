@@ -129,3 +129,4 @@ The first 12 ids are the old Settings row keys, kept unchanged.
 | `chatMenu.report` | Report | Chat > message long-press menu |
 | `news` | News feed | Stories page > "For you \| Added" switch |
 | `articles.write` | Write an article | Channel > attach sheet > Article tile (admins) |
+| `news.topics` | News topics | Stories page > For you > topic chips row |

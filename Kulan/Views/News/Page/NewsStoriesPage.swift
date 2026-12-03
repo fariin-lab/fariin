@@ -264,12 +264,22 @@ struct NewsTopContent: View {
                 .allowsHitTesting(q.isEmpty)
                 .accessibilityHidden(!q.isEmpty)
         }
+        // The rollout closed (panel) or the server refused: For you goes back to All, no row left
+        // to tap it from.
+        .onChange(of: NewsTopicChips.available) { _, now in
+            if !now, NewsForYouStore.shared.topic != nil { model.router.selectTopic(nil) }
+        }
     }
 
     @ViewBuilder private var stripBlock: some View {
         let door = StoryDoorState.shared
         let me = ProfileStore.shared.me
         VStack(spacing: 0) {
+            // The topic chips (owner 2026-12-03): For you only, under the search field, above Friends.
+            // Folded with the strip while searching (above).
+            if model.segment == .forYou, NewsTopicChips.available {
+                NewsTopicChips(router: model.router)
+            }
             if showsStrip {
                 NewsFriendsHeading(action: actions.onFriends)
                 // THE SAME STRIP, ONE INSTANCE (SPEC 8.1 [M57]): its long press, the open/close morph
