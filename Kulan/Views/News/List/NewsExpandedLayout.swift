@@ -128,7 +128,7 @@ enum NewsExpandedMetrics {
     static let galleryHeight: CGFloat = 270
     static let galleryMinWidth: CGFloat = 120
     static let galleryItemGap: CGFloat = 4
-    static let galleryCorner: CGFloat = 8
+    static let galleryCorner: CGFloat = 16   // owner 2026-12-03: softer, continuous (Apple) corners
     static let videoLabelInset: CGFloat = 8
     static let cardHeight: CGFloat = 56
     static let cardCorner: CGFloat = 12
