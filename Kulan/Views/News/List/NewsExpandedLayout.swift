@@ -42,8 +42,8 @@ enum NewsReactionPick {
 /// the count, 12 pt between parts (owner's News pictures 2026-12-03: "ılıl 30K").
 enum NewsViewsLineMetrics {
     static let font = UIFont.systemFont(ofSize: 13, weight: .regular)
-    /// The owner's views drawing (bars only, no eye); template, tinted secondary.
-    static let iconName = "ic_views_bar"
+    /// The owner's views drawing (bars on a base line, no eye; 2026-12-03); template, tinted secondary.
+    static let iconName = "ic_views_stats"
     static let icon: CGFloat = 16
     static let iconGap: CGFloat = 4
     static let partGap: CGFloat = 12

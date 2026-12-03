@@ -287,17 +287,16 @@ enum BubbleText {
         //  · fixed gaps instead of spaces: eye→count 3pt, count→time 6pt (one space and two spaces
         //    of this font were 3.7 and 6.7pt and looked uneven).
         // Owner 2026-11-19: the filled eye, not the outline.
-        if let v = m.views,
-           let eye = UIImage(systemName: "eye.fill",
-                             withConfiguration: UIImage.SymbolConfiguration(
-                                pointSize: (BubbleMetrics.metaFont.pointSize * 0.86).rounded(), weight: .regular)) {
+        // Owner 2026-12-03 ("views icon channels change, use this"): his bar-chart drawing
+        // (ic_views_stats) replaces the eye. Its ink fills the 24 box from 1.25 to 22.75, so the box
+        // is sized to make the ink exactly the digits' cap height, and lowered by the 1.25 margin so
+        // the bars stand on the baseline with the digits. Still tagged `viewsEyeKey` (pill lift).
+        if let v = m.views, let eye = UIImage(named: "ic_views_stats") {
             let font = BubbleMetrics.metaFont
+            let side = font.capHeight * 24 / 21.5
             let a = NSTextAttachment()
             a.image = eye.withTintColor(color, renderingMode: .alwaysOriginal)
-            // Vertical placement back to the formula that shipped before 2026-11-15 (the inset-based
-            // one could grow the line and push the whole footer down on device).
-            a.bounds = CGRect(x: 0, y: (font.capHeight - eye.size.height) / 2,
-                              width: eye.size.width, height: eye.size.height)
+            a.bounds = CGRect(x: 0, y: -side * 1.25 / 24, width: side, height: side)
             let eyeStr = NSMutableAttributedString(attachment: a)
             eyeStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: eyeStr.length))
             eyeStr.addAttribute(viewsEyeKey, value: true, range: NSRange(location: 0, length: eyeStr.length))
