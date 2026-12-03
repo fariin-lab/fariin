@@ -66,8 +66,9 @@ final class NewsCompactCell: UICollectionViewCell {
         highlight.isUserInteractionEnabled = false
         root.addSubview(highlight)
 
-        // Round, as in the owner's News pictures (2026-12-03); the face itself is `NewsChannelFace`'s.
-        NewsChannelFace.shape(avatarView, side: NewsRowMetrics.avatar, round: true)
+        // The channel squircle, like every channel avatar in the app (owner 2026-12-03, build 1304:
+        // "avatar use types of channel, now is circle fix"). The face itself is `NewsChannelFace`'s.
+        NewsChannelFace.shape(avatarView, side: NewsRowMetrics.avatar)
         root.addSubview(avatarView)
 
         nameLabel.font = NewsRowMetrics.nameFont

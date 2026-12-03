@@ -2369,7 +2369,7 @@ enum NewsListRow: Hashable {
                    let to = floatingFrame(head: head) {
                     let first = usedHeads.insert(head).inserted
                     f.fly(img, from: o.frame, to: to, fill: true, alpha: (from: 1, to: first ? 1 : 0),
-                          corner: (from: o.frame.width / 2, to: mx.avatar / 2))
+                          corner: (from: o.frame.width * 0.3, to: mx.avatar * 0.3))   // ~ the channel squircle
                     if first { flightAvatars[head] = CGPoint(x: to.midX, y: to.midY) }
                     pieces[.avatar] = nil
                 }
@@ -2379,7 +2379,7 @@ enum NewsListRow: Hashable {
                 let to = NewsMorphRender.frame(of: av, in: t.cell)
                 let first = usedHeads.insert(head).inserted
                 if f.fly(a.image ?? av.image, from: from, to: to, fill: true, alpha: (from: first ? 1 : 0, to: 1),
-                         corner: (from: mx.avatar / 2, to: to.width / 2)) != nil {
+                         corner: (from: mx.avatar * 0.3, to: to.width * 0.3)) != nil {   // ~ the channel squircle
                     hide.append(av)
                 }
             }
@@ -3008,8 +3008,8 @@ enum NewsListRow: Hashable {
         } else {
             v = avatarPool.popLast() ?? {
                 let n = UIImageView()
-                // Round, as in the owner's News pictures (2026-12-03); the face is `NewsChannelFace`'s.
-                NewsChannelFace.shape(n, side: NewsExpandedMetrics.avatar, round: true)
+                // The channel squircle (owner 2026-12-03, build 1304); the face is `NewsChannelFace`'s.
+                NewsChannelFace.shape(n, side: NewsExpandedMetrics.avatar)
                 n.isAccessibilityElement = false
                 return n
             }()
