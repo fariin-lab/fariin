@@ -445,6 +445,10 @@ final class NewsFeedLayout: UICollectionViewLayout {
     private var insertedPaths = Set<IndexPath>()
     private var deletedPaths = Set<IndexPath>()
 
+    /// Set by the list for one animated update (new posts sliding in at the top): inserted rows
+    /// also start this far below their place and rise into it while they fade in. 0 = fade only.
+    var insertRise: CGFloat = 0
+
     override func prepare(forCollectionViewUpdates updateItems: [UICollectionViewUpdateItem]) {
         super.prepare(forCollectionViewUpdates: updateItems)
         insertedPaths.removeAll()
@@ -474,6 +478,7 @@ final class NewsFeedLayout: UICollectionViewLayout {
               let fin = layoutAttributesForItem(at: itemIndexPath)?.copy() as? UICollectionViewLayoutAttributes
         else { return base }
         fin.alpha = 0
+        if insertRise != 0 { fin.transform = CGAffineTransform(translationX: 0, y: insertRise) }
         return fin
     }
 

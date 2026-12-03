@@ -890,6 +890,7 @@ enum NewsListRow: Hashable {
         applyFromSource(slide: false)
         runLeavingFades()
         refreshInterestsCells()
+        loadNewerAtRest()
     }
 
     /// Puts the source's rows on screen. A new Added window (first load, jump, reload) repositions to
@@ -907,6 +908,18 @@ enum NewsListRow: Hashable {
                 lastGeneration = gen
                 let toTop = pendingTopAfterJump || s.anchor == .top
                 let reposition = toTop || !userScrolledSinceReposition
+                // The newest window over this one (the "New posts" pill, a reload) while the list
+                // already rests at the top and keeps some of its rows: the new posts slide in on
+                // top instead of the whole list being swapped in one frame.
+                if toTop, let fresh = restingHeadInsertion() {
+                    needsOpening = false
+                    pendingTopAfterJump = false
+                    userScrolledSinceReposition = false
+                    slideInAtTop(fresh)
+                    updatePill()
+                    reportReadSoon()
+                    return
+                }
                 applyRows(animated: false, preserve: !reposition)
                 if reposition, !s.entries.isEmpty || !s.isLoadingInitial {
                     if collectionView.bounds.height <= 0 {
@@ -942,10 +955,79 @@ enum NewsListRow: Hashable {
                     self.applyRows(animated: true, preserve: true)
                 }
             }
+        } else if let fresh = restingHeadInsertion() {
+            // New posts while the list rests at the top (a followed channel posted, a For you batch):
+            // they slide in from the top. Scrolled down, the last branch keeps the rows on screen
+            // still and the pill says what came.
+            slideInAtTop(fresh)
         } else {
             applyRows(animated: false, preserve: true)
         }
         reportReadSoon()
+    }
+
+    /// ⛔ NEW POSTS POPPED IN (owner 2026-12-03): rows that came while the list sat at the top went
+    /// in with no animation (and the newest window swapped the whole list in one frame). Now, at
+    /// rest at the top, the rows already there move down on a 0.38 s no-bounce spring while each new
+    /// row fades in and rises 12 pt into its place; the floating avatars ride the same spring
+    /// (`updateFloatingAvatars` runs inside it). Reduce Motion: a plain crossfade, nothing moves.
+    private func slideInAtTop(_ fresh: Set<String>) {
+        guard !fresh.isEmpty else { return }
+        if NewsMotion.reduceMotion {
+            UIView.transition(with: collectionView, duration: 0.25,
+                              options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { self.applyRows(animated: false, preserve: false) }, completion: nil)
+            return
+        }
+        layout.insertRise = NewsMotion.cascadeRise
+        UIView.animate(springDuration: 0.38, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.applyRows(animated: true, preserve: false)
+        }
+        layout.insertRise = 0
+    }
+
+    /// The new rows at the head of the list when it rests at the top (no finger, no fling, no pull,
+    /// no morph) and keeps at least one of its rows. nil = not a slide (scrolled down: the place is
+    /// kept and the pill shows).
+    private func restingHeadInsertion() -> Set<String>? {
+        guard case .feed = content, !ids.isEmpty, restingAtTop else { return nil }
+        let built = buildRows()
+        let postIds = Set(built.compactMap { $0.post != nil ? $0.id : nil })
+        return Self.headInsertion(old: ids, new: built.map(\.id), posts: postIds)
+    }
+
+    /// On screen at the top of the feed with nothing moving it: no finger, fling, pull, shutter or morph.
+    private var restingAtTop: Bool {
+        guard isViewLoaded, collectionView.window != nil, pullPhase == .idle, hold == 0, !holdChanges,
+              shutterTarget == nil, !morphing, flight == nil else { return false }
+        let cv = collectionView
+        return !cv.isTracking && !cv.isDecelerating && cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
+    }
+
+    /// A followed channel posted while Added rests at the top: its post is fetched now so it slides
+    /// in, instead of waiting under a "New posts" pill for a tap (which swapped the whole list).
+    /// Scrolled down, nothing is fetched here: the pill shows and the place is kept.
+    private func loadNewerAtRest() {
+        guard case .feed(.added) = content, !needsOpening, restingAtTop else { return }
+        let s = NewsAddedStore.shared
+        guard s.hasNewer, !s.isLoadingNewer, !s.loadNewerFailed, !s.isLoadingInitial, !s.isJumping,
+              !s.entries.isEmpty else { return }
+        s.loadNewer(force: false)
+    }
+
+    /// The rows above the first row the list already had, when at least one post is among them and
+    /// some old row is still there. nil for anything else (a new list, nothing new at the head).
+    nonisolated static func headInsertion(old: [String], new: [String], posts: Set<String>) -> Set<String>? {
+        guard !old.isEmpty else { return nil }
+        let had = Set(old)
+        var fresh = Set<String>()
+        for id in new {
+            if had.contains(id) {
+                return fresh.contains(where: { posts.contains($0) }) ? fresh : nil
+            }
+            fresh.insert(id)
+        }
+        return nil
     }
 
     /// For you rows that changed only on this phone (no batch arrived): every new row was already
@@ -3125,10 +3207,25 @@ enum NewsListRow: Hashable {
                 }
                 break
             }
+            let isNew = avatarViews[key] == nil
             let v = avatarView(for: key, channel: p.channel)
             // Bounds and center, not frame: the Undo rise animates this view's transform.
-            v.bounds = CGRect(x: 0, y: 0, width: m.avatar, height: m.avatar)
-            v.center = CGPoint(x: m.avatarX + dx + m.avatar / 2, y: y + m.avatar / 2)
+            let center = CGPoint(x: m.avatarX + dx + m.avatar / 2, y: y + m.avatar / 2)
+            if isNew, UIView.inheritedAnimationDuration > 0 {
+                // Made inside the rows' slide (new posts at the top, a pull): it starts in its row's
+                // place, risen like the row, and fades in with it. Set plainly it flew in from the
+                // corner of the list (a fresh view) or from another row (a pooled one).
+                UIView.performWithoutAnimation {
+                    v.bounds = CGRect(x: 0, y: 0, width: m.avatar, height: m.avatar)
+                    v.center = CGPoint(x: center.x, y: center.y + layout.insertRise)
+                    v.alpha = 0
+                }
+                v.center = center
+                if flightAvatars[key] == nil { v.alpha = 1 }
+            } else {
+                v.bounds = CGRect(x: 0, y: 0, width: m.avatar, height: m.avatar)
+                v.center = center
+            }
             if flightAvatars[key] != nil {
                 // A flying avatar stands in for it until the morph lands (ANIMATIONS 2.8).
                 v.alpha = 0
