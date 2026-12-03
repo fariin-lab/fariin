@@ -167,7 +167,12 @@ final class ArticleReaderChrome: UIView {
         // Owner 2026-12-03: the bar is system-positioned UI, so it sits down in the bottom safe area
         // (just above the home indicator, the way the system's own bottom bars do), not floating
         // above it with the article showing underneath.
-        safeBottom < 1 ? bareBottomGap : max(bottomGap, safeBottom - 14)
+        // Only an iPhone's home-indicator inset (34) has room for that. A smaller one (iPads at 20,
+        // the sheet in Split View, Slide Over or Stage Manager) puts the bar ON the indicator, so
+        // there it sits above the whole inset (bughunt-1203 M2).
+        if safeBottom < 1 { return bareBottomGap }
+        if safeBottom >= 30 { return max(bottomGap, safeBottom - 14) }
+        return safeBottom + bottomGap
     }
 
     /// The room the bottom capsule takes, measured up from the bottom edge (safe area included), so
