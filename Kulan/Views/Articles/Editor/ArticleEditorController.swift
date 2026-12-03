@@ -99,6 +99,11 @@ struct ArticleEditorContext {
     var staleLiveSeen = false
     weak var publishHost: UIViewController?
     var publishModel: ArticlePublishModel?
+    /// The Publish/Update call on its way. A tap after the 30 s deadline waits for THIS call
+    /// instead of sending a second one; cleared when it answers.
+    var publishTask: Task<Int, Error>?
+    /// Bumped per tap: only the newest waiter acts on the answer or the deadline.
+    var publishAttempt = 0
     var coverNudgeShown = false
     var closing = false
     private var sessionPushTask: Task<Void, Never>?

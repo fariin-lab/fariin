@@ -719,6 +719,16 @@ extension ArticleEditorController {
 
     private func runPublish() {
         guard let model = publishModel, !model.publishing else { return }
+        // A send from an earlier tap is still out (it ran past the deadline): wait for that one,
+        // never a second post. The document is not handed over again while it is out.
+        if publishTask != nil {
+            model.publishing = true
+            model.errorText = nil
+            model.errorBlockId = nil
+            publishHost?.isModalInPresentation = true
+            sendPublish(model)
+            return
+        }
         // Something changed since the sheet opened (offline, a picture failed): grey the button and
         // show the reason instead of sending.
         if let why = publishBlocker(waitForUploads: true) {
@@ -778,35 +788,86 @@ extension ArticleEditorController {
         return nil
     }
 
+    /// How long the Publish button may spin. The call itself has its own 40 s limit
+    /// (ArticleService.sendTimeout); this one ends the busy state whatever the network layer does.
+    private static let publishDeadline: UInt64 = 30_000_000_000
+
     private func sendPublish(_ model: ArticlePublishModel) {
         let isEdit = session.mode == .edit
-        let force = forceNextUpdate
         let aid = session.aid
+        let task: Task<Int, Error>
+        if let running = publishTask {
+            task = running
+            DiagLog.add("ARTICLE# publish tap waits for the send already out")
+        } else {
+            let session = self.session
+            let force = forceNextUpdate
+            let silent = model.silent
+            task = Task { @MainActor () throws -> Int in
+                if isEdit { return try await session.submitUpdate(force: force) }
+                return try await session.publish(silent: silent)
+            }
+            publishTask = task
+            DiagLog.add("ARTICLE# publish sent cid=\(context.cid.suffix(5)) edit=\(isEdit)")
+        }
+        publishAttempt += 1
+        let attempt = publishAttempt
+
+        // The deadline: the spinner stops and the reason shows; the send keeps going, and a late
+        // answer still closes the editor (below). Tapping again waits for that same send.
+        Task { @MainActor [weak self, weak model] in
+            try? await Task.sleep(nanoseconds: Self.publishDeadline)
+            guard let self, let model, self.publishAttempt == attempt, model.publishing, !self.closing else { return }
+            DiagLog.add("ARTICLE# publish deadline: no answer in 30 s")
+            model.publishing = false
+            self.publishHost?.isModalInPresentation = false
+            Haptics.notify(.error)
+            model.errorText = "Publishing is taking too long. Check your connection and tap Publish again."
+            model.errorBlockId = nil
+        }
+
         Task { @MainActor [weak self] in
+            let result: Result<Int, Error>
+            do { result = .success(try await task.value) } catch { result = .failure(error) }
             guard let self else { return }
-            do {
-                let rev: Int
-                if isEdit {
-                    rev = try await self.session.submitUpdate(force: force)
-                } else {
-                    rev = try await self.session.publish(silent: model.silent)
-                }
-                Haptics.notify(.success)
-                let published = self.doc.makeDoc()
-                model.publishing = false
-                self.closing = true
-                let ctx = self.context
-                let presenter = self.presentingViewController
-                presenter?.dismiss(animated: true) {
-                    if let aid { ctx.onPublished?(aid, rev, published) }
-                }
-                DiagLog.add("ARTICLE# \(isEdit ? "updated" : "published") cid=\(ctx.cid.suffix(5)) rev=\(rev)")
-            } catch {
+            if self.publishTask == task { self.publishTask = nil }
+            // Only the newest tap's waiter acts (a tap after the deadline waits for the same send):
+            // one close, one onPublished, one error line.
+            guard self.publishAttempt == attempt else { return }
+            switch result {
+            case .success(let rev):
+                // Closes also when the answer arrives after the deadline.
+                self.publishSucceeded(rev: rev, aid: aid, isEdit: isEdit, model: model)
+            case .failure(let error):
                 let e = ArticleError(error)
+                DiagLog.add("ARTICLE# publish failed reason=\(e.reasonCode ?? "-")")
                 model.publishing = false
                 self.publishHost?.isModalInPresentation = false
                 self.publishFailed(e, model: model)
             }
+        }
+    }
+
+    /// The server took it: busy state off, the sheet and the editor close, the channel shows.
+    private func publishSucceeded(rev: Int, aid: String?, isEdit: Bool, model: ArticlePublishModel) {
+        Haptics.notify(.success)
+        let published = doc.makeDoc()
+        model.publishing = false
+        model.errorText = nil
+        let ctx = context
+        DiagLog.add("ARTICLE# \(isEdit ? "updated" : "published") cid=\(ctx.cid.suffix(5)) rev=\(rev)")
+        let done = { if let aid { ctx.onPublished?(aid, rev, published) } }
+        // Closed by the writer while the answer was on its way: only tell the channel.
+        guard !closing else { done(); return }
+        closing = true
+        publishHost?.isModalInPresentation = false
+        view.endEditing(true)
+        if let presenter = presentingViewController {
+            // Takes the publish sheet and the editor away together.
+            presenter.dismiss(animated: true) { done() }
+        } else {
+            publishHost?.dismiss(animated: false)
+            dismiss(animated: true) { done() }
         }
     }
 
