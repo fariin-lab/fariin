@@ -919,12 +919,17 @@ enum StoryPrefs {
     static func isHidden(_ uid: String) -> Bool { set("hiddenStories").contains(uid) }
     static func toggleHidden(_ uid: String) {
         var s = set("hiddenStories"); if s.contains(uid) { s.remove(uid) } else { s.insert(uid) }; save("hiddenStories", s)
+        if s.contains(uid) { StoryNotifyStore.hidingAuthor(uid) }
     }
     // Explicit set — the "…" → Hide Stories action must always HIDE (toggle would UN-hide when the
     // story was opened from the Archived screen, where the author is already hidden).
     static func setHidden(_ uid: String, _ hidden: Bool) {
         var s = set("hiddenStories"); if hidden { s.insert(uid) } else { s.remove(uid) }; save("hiddenStories", s)
+        if hidden { StoryNotifyStore.hidingAuthor(uid) }
     }
+    /// Every author whose stories I hid (the push sweep in `StoryNotifyStore` reads it).
+    /// A func, not a var: `{ set(...) }` as a property body would parse as a setter.
+    static func hiddenAuthors() -> Set<String> { Self.set("hiddenStories") }
     // MARK: - One-time stories, and the private name of a custom one
 
     /// A ONE-TIME STORY I HAVE OPENED. Local, and only ever a HEAD START on the server.

@@ -327,6 +327,7 @@ enum SessionWipe {
         AppRouter.shared.pendingUserHandleIsName = false   // L-48
         AppRouter.shared.pendingStoryId = nil
         AppRouter.shared.pendingStoryHandle = nil
+        AppRouter.shared.pendingStoryPush = nil   // a story push tapped for the account that left
         AppRouter.shared.pendingPostLink = nil
         AppRouter.shared.pendingPublicGroup = nil  // 2026-10-19 groups v2: a public group's join page
         // Audit X14: the reply, quote and message intents too. `pendingQuote` has no time limit, so the

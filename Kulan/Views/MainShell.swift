@@ -205,6 +205,33 @@ struct MainShell: View {
             guard AppLimits.shared.storiesEnabled, !StoriesService.shared.dailyLimitReached else { return }
             StoryCameraDoor.open()
         }
+        // ⛔ A TAPPED "POSTED A NEW STORY" (owner 2026-12-03): that author's stories open in the viewer
+        // at the new one. A task for the same reason as Add story above (a cold launch sets the intent
+        // before the shell exists). The intent is cleared at the END: clearing it first would change
+        // this task's id and cancel it mid-wait. Gone, expired, hidden or blocked: the Stories page.
+        .task(id: AppRouter.shared.pendingStoryPush) {
+            guard let tap = AppRouter.shared.pendingStoryPush else { return }
+            defer { if AppRouter.shared.pendingStoryPush == tap { AppRouter.shared.pendingStoryPush = nil } }
+            guard Date().timeIntervalSince(tap.at) < 600, AppLimits.shared.storiesEnabled else { return }
+            tab = 0
+            let repo = StoriesRepository.shared
+            func target() -> StoryGroup? {
+                guard !StoryPrefs.isHidden(tap.author), !BlockList.snapshot.contains(tap.author) else { return nil }
+                return repo.others.first { g in
+                    g.authorUid == tap.author && (tap.storyId.isEmpty || g.stories.contains { $0.id == tap.storyId })
+                }
+            }
+            // Cold start: the row lands a beat after the shell, and a just-posted story can land after
+            // the row's first (cached) paint. Up to 10 s; 3 s once the row is real knowledge.
+            var waited = 0
+            while target() == nil, waited < 40, !(repo.didLoad && waited >= 12) {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { return }
+                waited += 1
+            }
+            guard let g = target(), !StoryDoor.isOpen else { return }
+            StoryDoor.open(g, from: "", startStoryId: tap.storyId.isEmpty ? nil : tap.storyId, deliveredToMe: true)
+        }
         // Call UI is mounted at the root (CallContainer in RootView) so it survives all
         // navigation. Here we only start listening for incoming calls.
         .onAppear {
