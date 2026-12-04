@@ -94,7 +94,8 @@ struct ChannelFollowerBar: View {
         // out. Search shows once followed. Sides come from systemBarChrome (no extra 16).
         HStack(spacing: ChannelViewerBar.spacing) {
             followCapsule
-            if following { ChannelBarSearchButton(action: onSearch) }
+            // News off (owner 2026-12-04): the old design, Mute alone here and Search in the header.
+            if following && NewsFeature.isOn { ChannelBarSearchButton(action: onSearch) }
         }
     }
 

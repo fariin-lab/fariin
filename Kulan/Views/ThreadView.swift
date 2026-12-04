@@ -8414,6 +8414,15 @@ struct ThreadView: View {
                               deleteEnabled: true,
                               cancel: { exitSelection() })
         }
+        // ⛔ NEWS OFF = THE OLD CHANNEL DESIGN (owner 2026-12-04): Search top right for a channel I
+        // follow or whose posts I may read, no Share there; the bottom bar is Mute alone.
+        if !NewsFeature.isOn, let conv = conversation, conv.isChannel,
+           conv.users.contains(me) || ChannelFollows.shared.follows(conv.id)
+            || (guest?.readable == true && guest?.preview.isChannel == true) {
+            return .custom([ChatNavigationItem.BarButton(
+                id: "chsearch", image: "ic_search_outline", accessibilityLabel: "Search",
+                action: { activateSearch() })])
+        }
         // ⛔ A CHANNEL I AM NOT AN ADMIN OF: SHARE, TOP RIGHT (owner 2026-12-03, his Fariin News
         // screenshot). Search moved to the bottom bar's right (`ChannelViewerBar`): a follower, a
         // visitor and a channel not followed all get the same header.
