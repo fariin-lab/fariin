@@ -86,18 +86,169 @@ struct HiddenStoryRow: View {
                     .opacity(dimmed ? 0.45 : 1)
             }
             .buttonStyle(.plain)
-            Button { StoryUnhide.show(g.authorUid) } label: {
-                Text("Unhide")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .contentShape(Capsule())
+            HiddenUnhideButton(uid: g.authorUid, name: g.name)
+        }
+    }
+}
+
+/// The row's Unhide, on liquid glass. One drawing for both kinds of hidden row.
+struct HiddenUnhideButton: View {
+    let uid: String
+    let name: String
+
+    var body: some View {
+        Button { StoryUnhide.show(uid) } label: {
+            Text("Unhide")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.trailing, StoryListRow.margin)
+        .accessibilityLabel("Unhide \(name)")
+    }
+}
+
+/// A hidden person with NO live story right now (owner 2026-12-03, second pass: "list every hidden
+/// person"). Their face and name, no ring and no play; Unhide and the long press stay. The face is
+/// as tall as a story row's picture so the list keeps one rhythm. `key` as on `HiddenStoryRow`: the
+/// face is reported under it, the whole row under `StoryListRow.pressKey(key)`.
+struct HiddenPersonRow: View {
+    let uid: String
+    let person: HiddenPeopleStore.Person
+    let key: String
+    var dimmed = false
+
+    static let face: CGFloat = 56
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 18) {
+                AvatarView(name: person.name, photoUrl: person.photoUrl, size: Self.face)
+                    .environment(\.avatarSquircle, person.squircle)
+                    .modifier(MediaRectReporter(id: key, scope: .storyRow, cornerRadius: Self.face / 2))
+                    .frame(width: StoryListRow.thumbSize.width, height: StoryListRow.thumbSize.height)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(person.name)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("No stories right now")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .padding(.trailing, StoryListRow.margin)
-            .accessibilityLabel("Unhide \(g.name)")
+            .padding(.leading, StoryListRow.margin)
+            .padding(.vertical, StoryListRow.rowPad)
+            .opacity(dimmed ? 0.45 : 1)
+            .contentShape(Rectangle())
+            .modifier(MediaRectReporter(id: StoryListRow.pressKey(key), scope: .storyRow,
+                                        cornerRadius: StoryListRow.pressCorner))
+            .accessibilityElement(children: .combine)
+            HiddenUnhideButton(uid: uid, name: person.name)
+        }
+    }
+}
+
+/// One entry of the Hidden list: a hidden author, with their live stories when they have some.
+struct HiddenStoryEntry: Identifiable {
+    let uid: String
+    /// Their stories now (ring + play). nil = nothing posted right now: face and name only.
+    let group: StoryGroup?
+    var id: String { uid }
+}
+
+/// NAMES AND FACES FOR HIDDEN PEOPLE WITH NO LIVE STORY. The hide store keeps uids only, and a
+/// person with no story is not in `StoriesRepository`. Asked of what the phone already has first
+/// (contact names, this run's profiles, the chat list's names and photos, a group's own title), then
+/// the copies Firestore keeps on disk, and only then the server, all unknown people in one go and
+/// once per run. (A single `in` query is not possible: listing `users` is admin-only in the rules, so
+/// the one batch is parallel single-document gets, which the rules allow.)
+@MainActor @Observable final class HiddenPeopleStore {
+    static let shared = HiddenPeopleStore()
+
+    struct Person: Equatable {
+        var name: String
+        var photoUrl: String?
+        var squircle = false
+    }
+
+    private(set) var fetched: [String: Person] = [:]
+    @ObservationIgnored private var asked: Set<String> = []
+
+    /// Every hidden author: live stories first in the feed's order, then the rest by name.
+    func entries(others: [StoryGroup]) -> [HiddenStoryEntry] {
+        _ = StoryHiddenState.shared.tick
+        let me = AuthService.shared.uid ?? ""
+        let hidden = StoryPrefs.hiddenAuthors().filter { !$0.isEmpty && $0 != me }
+        guard !hidden.isEmpty else { return [] }
+        let live = others.filter { hidden.contains($0.authorUid) }
+        let liveIds = Set(live.map(\.authorUid))
+        let rest = hidden.subtracting(liveIds)
+            .map { ($0, person($0).name) }
+            .sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+            .map { HiddenStoryEntry(uid: $0.0, group: nil) }
+        return live.map { HiddenStoryEntry(uid: $0.authorUid, group: $0) } + rest
+    }
+
+    /// Is anyone hidden at all (the ••• item)? Cheap: no name lookups.
+    static var anyHidden: Bool {
+        _ = StoryHiddenState.shared.tick
+        let me = AuthService.shared.uid ?? ""
+        return StoryPrefs.hiddenAuthors().contains { !$0.isEmpty && $0 != me }
+    }
+
+    /// The best name and face the phone has for `uid` right now.
+    func person(_ uid: String) -> Person {
+        if uid.hasPrefix(StoryGroup.groupKeyPrefix) {
+            let cid = String(uid.dropFirst(StoryGroup.groupKeyPrefix.count))
+            let c = ConversationsRepository.shared.conversations.first { $0.id == cid }
+            return Person(name: c?.title ?? "Group", photoUrl: c?.avatarUrl,
+                          squircle: Conversation.Right.isChannel(cid))
+        }
+        if OfficialChannel.isOfficial(uid) { return Person(name: OfficialChannel.name, photoUrl: nil) }
+        let custom = ContactNames.shared.name(for: uid)
+        if let p = ProfileStore.shared.known(uid) {
+            return Person(name: custom ?? p.name, photoUrl: p.photoUrl)
+        }
+        if let f = fetched[uid] { return Person(name: custom ?? f.name, photoUrl: f.photoUrl) }
+        if let c = ConversationsRepository.shared.conversations.first(where: { !$0.isGroup && $0.users.contains(uid) }),
+           let n = c.names[uid], !n.isEmpty {
+            return Person(name: custom ?? n, photoUrl: c.photos[uid])
+        }
+        return Person(name: custom ?? "Unknown", photoUrl: nil)
+    }
+
+    /// Fetches the people the phone could not name, once per run: disk copies first, then the
+    /// server for the rest, all at once.
+    func resolve(_ uids: [String]) {
+        let todo = uids.filter { uid in
+            !uid.isEmpty && !uid.contains("/") && !asked.contains(uid)
+                && !uid.hasPrefix(StoryGroup.groupKeyPrefix) && !OfficialChannel.isOfficial(uid)
+                && ProfileStore.shared.known(uid) == nil
+        }
+        guard !todo.isEmpty else { return }
+        asked.formUnion(todo)
+        Task { @MainActor in
+            var got: [String: Person] = [:]
+            await withTaskGroup(of: (String, UserProfile?).self) { group in
+                for uid in todo {
+                    group.addTask {
+                        if let p = await ProfileStore.shared.cachedPeer(uid) { return (uid, p) }
+                        return (uid, await ProfileStore.shared.fetch(uid))
+                    }
+                }
+                for await (uid, p) in group {
+                    if let p { got[uid] = Person(name: p.name, photoUrl: p.photoUrl) }
+                }
+            }
+            guard !got.isEmpty else { return }
+            fetched.merge(got) { _, new in new }
         }
     }
 }

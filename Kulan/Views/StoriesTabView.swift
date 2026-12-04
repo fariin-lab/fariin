@@ -1440,7 +1440,7 @@ struct StoriesTabView: View {
             }
             // News page only (owner 2026-12-03): the way back from Hide Stories, while anyone is
             // hidden. The old page keeps its Hidden Stories fold in the list.
-            if newsActive && !hiddenFriends.isEmpty {
+            if newsActive && anyoneHidden {
                 NavigationLink(value: GlowRoute.hiddenStories) {
                     Label { Text("Hidden Stories") } icon: { Image("ic_eye_off").renderingMode(.template) }
                 }
@@ -1706,23 +1706,20 @@ struct StoriesTabView: View {
 
     // MARK: - Hidden stories (owner 2026-12-03)
 
-    /// THE HIDDEN STORIES PAGE: the ••• menu's entry on the News page. One row per hidden person
-    /// with a live story; a tap plays their stories (walking this list only), Unhide on the row or
-    /// Show Stories on its long press brings them back to the Friends row with "Stories shown" + Undo.
+    /// THE HIDDEN STORIES PAGE: the ••• menu's entry on the News page. EVERY hidden person (owner
+    /// 2026-12-03, second pass), those with a live story first: a tap on one of those plays their
+    /// stories (walking this list only); the others show their face and name, no ring, no play.
+    /// Unhide on the row or Show Stories on its long press brings them back with "Stories shown" + Undo.
     @ViewBuilder private var hiddenStoriesPage: some View {
-        let hidden = hiddenFriends
+        let entries = hiddenEntries
         Group {
-            if hidden.isEmpty {
+            if entries.isEmpty {
                 ContentUnavailableView("No Hidden Stories", systemImage: "eye.slash",
                                        description: Text("People whose stories you hide appear here."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: StoryListRow.rowSpacing) {
-                        ForEach(hidden) { g in
-                            HiddenStoryRow(group: g, key: Self.hiddenPageKey(g.id)) {
-                                openHiddenStory(g, key: Self.hiddenPageKey(g.id))
-                            }
-                        }
+                        ForEach(entries) { e in hiddenEntryRow(e, key: Self.hiddenPageKey(e.uid), dimmed: false) }
                     }
                     .padding(.top, 12 - StoryListRow.rowPad)
                     .padding(.bottom, 24 - StoryListRow.rowPad)
@@ -1730,6 +1727,7 @@ struct StoriesTabView: View {
                 }
             }
         }
+        .task(id: entries.map(\.uid)) { resolveHiddenPeople(entries) }
         .navigationTitle("Hidden Stories")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -1737,14 +1735,14 @@ struct StoriesTabView: View {
 
     /// The Friends page's "Hidden" fold: only while someone is hidden, folded, with the count.
     @ViewBuilder private var friendsPageHiddenSection: some View {
-        let hidden = hiddenFriends
-        if !hidden.isEmpty {
+        let entries = hiddenEntries
+        if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.25)) { friendsHiddenOpen.toggle() }
                 } label: {
                     HStack(spacing: 6) {
-                        Text("Hidden (\(hidden.count))")
+                        Text("Hidden (\(entries.count))")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Self.listHeadingColor)
                         Image(systemName: "chevron.up")
@@ -1762,16 +1760,40 @@ struct StoriesTabView: View {
                 .accessibilityLabel(friendsHiddenOpen ? "Hide hidden stories" : "Show hidden stories")
                 if friendsHiddenOpen {
                     LazyVStack(alignment: .leading, spacing: StoryListRow.rowSpacing) {
-                        ForEach(hidden) { g in
-                            HiddenStoryRow(group: g, key: Self.friendsHiddenKey(g.id), dimmed: true) {
-                                openHiddenStory(g, key: Self.friendsHiddenKey(g.id))
-                            }
-                        }
+                        ForEach(entries) { e in hiddenEntryRow(e, key: Self.friendsHiddenKey(e.uid), dimmed: true) }
                     }
+                    .task(id: entries.map(\.uid)) { resolveHiddenPeople(entries) }
                 }
             }
             .padding(.bottom, 24 - StoryListRow.rowPad)
         }
+    }
+
+    /// The ••• item's question: anyone hidden at all, with or without a story right now.
+    private var anyoneHidden: Bool {
+        _ = prefsTick
+        return HiddenPeopleStore.anyHidden
+    }
+
+    /// Every hidden author (`HiddenPeopleStore.entries`), live stories first. Reads the same ticks
+    /// as `hiddenFriends`, so a hide, Show Stories or Undo redraws it.
+    private var hiddenEntries: [HiddenStoryEntry] {
+        _ = prefsTick
+        return HiddenPeopleStore.shared.entries(others: StoriesRepository.shared.others)
+    }
+
+    /// One row: the story row for a person with a live story, the face row for one without.
+    @ViewBuilder private func hiddenEntryRow(_ e: HiddenStoryEntry, key: String, dimmed: Bool) -> some View {
+        if let g = e.group {
+            HiddenStoryRow(group: g, key: key, dimmed: dimmed) { openHiddenStory(g, key: key) }
+        } else {
+            HiddenPersonRow(uid: e.uid, person: HiddenPeopleStore.shared.person(e.uid), key: key, dimmed: dimmed)
+        }
+    }
+
+    /// Names and faces for the no-story rows: one batch for everyone the phone cannot name.
+    private func resolveHiddenPeople(_ entries: [HiddenStoryEntry]) {
+        HiddenPeopleStore.shared.resolve(entries.filter { $0.group == nil }.map(\.uid))
     }
 
     /// Their own key namespaces: both pages sit on the tab's stack over rows keyed by the bare id.
@@ -1786,15 +1808,39 @@ struct StoriesTabView: View {
                        onProfile: { grp in profileGroup = grp })
     }
 
-    /// A hidden row's long press: the friend menu with Show Stories in Hide's place.
+    /// A hidden row's long press: the friend menu with Show Stories in Hide's place. A row with no
+    /// story lifts its face (a circle, or a group's squircle cut as a circle) with the same menu.
     private func hiddenRowTarget(at p: CGPoint, key: (String) -> String) -> StoryMenuTarget? {
-        for g in hiddenFriends {
-            if let t = listLift(row: key(g.id), title: g.name,
-                                subtitle: StoryListRow.subtitle(g),
-                                badge: false, badgeUid: g.authorUid, at: p,
-                                actions: hiddenActions(g)) { return t }
+        for e in hiddenEntries {
+            if let g = e.group {
+                if let t = listLift(row: key(g.id), title: g.name,
+                                    subtitle: StoryListRow.subtitle(g),
+                                    badge: false, badgeUid: g.authorUid, at: p,
+                                    actions: hiddenActions(g)) { return t }
+            } else if let t = faceLift(row: key(e.uid), at: p, actions: hiddenActions(noStoryGroup(e.uid))) {
+                return t
+            }
         }
         return nil
+    }
+
+    /// A no-story row stands in as an empty `StoryGroup`, so its menu and doors are the friend's own.
+    private func noStoryGroup(_ uid: String) -> StoryGroup {
+        let person = HiddenPeopleStore.shared.person(uid)
+        return StoryGroup(authorUid: uid, name: person.name, photoUrl: person.photoUrl,
+                          stories: [], lastViewedAt: nil, isMine: false)
+    }
+
+    /// The face row's lift: only a row on screen under the finger (as `listLift`), the face alone.
+    private func faceLift(row id: String, at p: CGPoint, actions: [CMAction]) -> StoryMenuTarget? {
+        MainActor.assumeIsolated { () -> StoryMenuTarget? in
+            let rowKey = MediaOpenRects.key(.storyRow, StoryListRow.pressKey(id))
+            guard let r = MediaOpenRects.liveViewRect(rowKey), r.contains(p) else { return nil }
+            let picKey = MediaOpenRects.key(.storyRow, id)
+            guard let face = MediaOpenRects.liveViewRect(picKey) else { return nil }
+            return StoryMenuTarget(key: picKey, rect: face, actions: actions,
+                                   cornerRadius: min(face.width, face.height) / 2)
+        }
     }
 
     private func hiddenActions(_ g: StoryGroup) -> [CMAction] {
