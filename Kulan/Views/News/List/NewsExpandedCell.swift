@@ -190,6 +190,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        viewWithTag(0x4E46_4143)?.removeFromSuperview()   // a lift's face copy (NewsFeedListController)
         for i in items { i.reset() }
         onShowMore = nil
         onLink = nil

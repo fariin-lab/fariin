@@ -1881,28 +1881,51 @@ enum NewsListRow: Hashable {
         guard let cell = collectionView.cellForItem(at: ip) else { return nil }
         let params = UIPreviewParameters()
         params.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: 24)
-        // A No Screenshots row is never drawn outside its secure canvas: the plain cell, no snapshot.
+        // The channel's face lifts with the row (it floats outside the cells, so it has to be
+        // copied in). Owner 2026-12-03 late: on some rows the lifted card had no avatar.
+        let m = NewsExpandedMetrics.self
+        var faceCopy: UIView?
+        var faceX: CGFloat = 0
+        if cell is NewsExpandedCell, let head = runHead(of: ip.item), let face = avatarViews[head] {
+            faceX = collectionView.convert(face.center, from: face.superview).x - cell.frame.minX - m.avatar / 2
+            if let image = face.image {
+                let copy = UIImageView(image: image)
+                NewsChannelFace.shape(copy, side: m.avatar)
+                faceCopy = copy
+            } else {
+                // Not loaded yet: the face as drawn now (its placeholder).
+                faceCopy = face.snapshotView(afterScreenUpdates: false)
+            }
+            faceCopy?.frame = CGRect(x: faceX, y: m.avatarY, width: m.avatar, height: m.avatar)
+        }
+        // A No Screenshots row is never drawn outside its secure canvas: the plain cell lifts, and
+        // the face (not protected) rides inside it until the menu goes.
         if ip.item < ids.count, let p = rows[ids[ip.item]]?.post,
            NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots {
+            if let faceCopy {
+                cell.viewWithTag(Self.liftFaceTag)?.removeFromSuperview()
+                faceCopy.tag = Self.liftFaceTag
+                cell.addSubview(faceCopy)
+            }
             return UITargetedPreview(view: cell, parameters: params)
         }
-        guard cell is NewsExpandedCell, let head = runHead(of: ip.item), let face = avatarViews[head],
-              let image = face.image, let snap = cell.snapshotView(afterScreenUpdates: false) else {
+        guard let faceCopy, let snap = cell.snapshotView(afterScreenUpdates: false) else {
             return UITargetedPreview(view: cell, parameters: params)
         }
         let box = UIView(frame: cell.bounds)
         box.backgroundColor = .clear
         snap.frame = box.bounds
         box.addSubview(snap)
-        let m = NewsExpandedMetrics.self
-        let copy = UIImageView(image: image)
-        NewsChannelFace.shape(copy, side: m.avatar)
-        // The floating avatar's x; the row's own avatar line (it floats down a run of posts).
-        let x = collectionView.convert(face.center, from: face.superview).x - cell.frame.minX - m.avatar / 2
-        copy.frame = CGRect(x: x, y: m.avatarY, width: m.avatar, height: m.avatar)
-        box.addSubview(copy)
+        box.addSubview(faceCopy)
         let target = UIPreviewTarget(container: collectionView, center: cell.center)
         return UITargetedPreview(view: box, parameters: params, target: target)
+    }
+
+    /// The face copied into a protected row for its lift; taken out when the menu ends.
+    private static let liftFaceTag = 0x4E46_4143
+
+    private func dropLiftFaces() {
+        for c in collectionView.visibleCells { c.viewWithTag(Self.liftFaceTag)?.removeFromSuperview() }
     }
 
     /// A tap on the card opens the post the ordinary way, once the menu is down.
@@ -1918,6 +1941,11 @@ enum NewsListRow: Hashable {
     func collectionView(_ collectionView: UICollectionView,
                         willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
                         animator: UIContextMenuInteractionAnimating?) {
+        if let animator {
+            animator.addCompletion { [weak self] in self?.dropLiftFaces() }
+        } else {
+            dropLiftFaces()
+        }
         guard let shown = previewShown else { return }
         previewShown = nil
         let ms = Int(((CACurrentMediaTime() - shown.at) * 1000).rounded())
