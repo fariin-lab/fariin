@@ -53,6 +53,13 @@ enum ChannelViewerBar {
         guard let top = WebLink.topViewController() else { return }
         let host = UIHostingController(rootView: SendContactSheet(contactText: text))
         host.modalPresentationStyle = .pageSheet
+        // Half height first, like every other Share with sheet (owner 2026-12-04, "opening full").
+        // A UIKit presentation ignores the SwiftUI sheet's own presentationDetents.
+        if let sheet = host.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .medium
+            sheet.prefersGrabberVisible = false
+        }
         top.present(host, animated: true)
     }
 }
