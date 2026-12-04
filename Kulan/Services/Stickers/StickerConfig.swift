@@ -120,8 +120,17 @@ final class StickerConfig {
 
 /// The doors of the new sticker surfaces, one place (feature flag for every new screen and path).
 enum StickerFeatures {
-    /// The maker may pick a video: on for everyone, or for the accounts in `createVideoUsers`.
+    /// ⛔ THE PANEL'S STICKER MAKER ROWS (owner 2026-12-04, Controls > "Sticker maker: photos" /
+    /// "Sticker maker: videos", the same Off / everyone / some people drawer as News). Photos: no
+    /// rule = on, as before the switch existed.
+    static var createPhoto: Bool { FeatureRollout.ruleForMe(.stickerPhoto) ?? true }
+    /// Either kind may be made: the maker opens at all.
+    static var createAny: Bool { createPhoto || createVideo }
+
+    /// The maker may pick a video. A panel rule (`stickerVideo`) decides when there is one;
+    /// otherwise on for everyone, or for the accounts in `createVideoUsers`.
     static var createVideo: Bool {
+        if let rule = FeatureRollout.ruleForMe(.stickerVideo) { return rule }
         let f = StickerConfig.shared.flags
         if f.createVideo { return true }
         guard let users = f.createVideoUsers, !users.isEmpty else { return false }

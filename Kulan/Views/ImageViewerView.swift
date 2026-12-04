@@ -712,7 +712,7 @@ struct ImageViewerView: View {
                     // CREATE STICKER (owner 2026-12-01, SPEC 17.7): right under Save Image, the sticker
                     // maker with this photo already loaded. Never for view-once or no-saving chats and
                     // channels (both make `savingLocked` true, so this block is not drawn).
-                    if !message.viewOnce, currentImage != nil {
+                    if !message.viewOnce, currentImage != nil, StickerFeatures.createPhoto {
                         Button { makeSticker() } label: {
                             Label { Text("Create Sticker") } icon: { Image("ic_sticker").renderingMode(.template) }
                         }

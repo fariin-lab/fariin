@@ -33,6 +33,10 @@ enum FeatureKey: String, CaseIterable {
     /// The topic filter on News For you (`NewsTopicFilter`: News menu > Filter Topics), 2026-12-03. The server checks the same rule
     /// before it filters by a topic.
     case newsTopics
+    /// Making stickers from photos (owner 2026-12-04). No rule = on for everyone, as before.
+    case stickerPhoto
+    /// Making video stickers (owner 2026-12-04). No rule = the older `config/stickers` switch decides.
+    case stickerVideo
 }
 
 /// One feature's rule, as the panel wrote it. Anything unexpected reads as the closed choice.
@@ -122,6 +126,13 @@ enum FeatureRollout {
     /// The same for the signed-in account.
     static func isOnForMe(_ key: FeatureKey) -> Bool {
         isOn(key, uid: Auth.auth().currentUser?.uid)
+    }
+
+    /// The panel's answer for me, or nil when the panel has no rule for this feature yet (for
+    /// features that were already open before the panel could switch them).
+    static func ruleForMe(_ key: FeatureKey) -> Bool? {
+        guard LiveFeatures.shared.rollout[key.rawValue] != nil else { return nil }
+        return isOnForMe(key)
     }
 
     /// PlusStore's `isPlus` moved: copy it for the Plus filter. A News rule with plusOnly can turn

@@ -45,7 +45,11 @@ enum StickerCreatorDoor {
     @MainActor static var fromViewer = false
     @MainActor private static var prewarmed = false
 
+    /// Said when the panel has the maker off for this account (owner 2026-12-04).
+    static let offWords = "Making stickers isn't available right now."
+
     @MainActor static func present(fromChat: Bool = true) {
+        guard StickerFeatures.createAny else { ToastNotice.show(offWords); return }
         guard presented == nil, let top = WebLink.topViewController() else { return }
         sent = false
         Self.fromChat = fromChat
@@ -67,6 +71,7 @@ enum StickerCreatorDoor {
     /// straight away with this picture as its photo, no picker under it and no tile to fly from,
     /// so it opens and closes the plain way. Send and X behave as they do from the picker.
     @MainActor static func edit(image: UIImage) {
+        guard StickerFeatures.createPhoto else { ToastNotice.show(offWords); return }
         openSavePage(image, origin: nil, viewer: false)
     }
 
@@ -74,6 +79,7 @@ enum StickerCreatorDoor {
     /// Image. The Save page with the photo already decrypted on this phone, origin "chat" (someone's
     /// photo can never reach Popular). It saves the sticker to my stickers and sends nothing.
     @MainActor static func makeFromPhoto(_ image: UIImage) {
+        guard StickerFeatures.createPhoto else { ToastNotice.show(offWords); return }
         openSavePage(image, origin: .chat, viewer: true)
     }
 
@@ -298,12 +304,15 @@ private struct StickerCreatorSheet: View {
     }
 
     private func picked(_ ui: UIImage, assetID: String?) {
+        let photoOn = StickerFeatures.createPhoto
         if videoOn, let assetID,
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject,
            asset.mediaSubtypes.contains(.photoLive) {
-            livePick = LivePick(image: ui, asset: asset)
+            // Photo stickers off (panel, owner 2026-12-04): a Live Photo goes straight to its video.
+            if photoOn { livePick = LivePick(image: ui, asset: asset) } else { openVideo(asset) }
             return
         }
+        guard photoOn else { ToastNotice.show("Photo stickers aren't available right now. Pick a video."); return }
         open(ui, assetID: assetID)
     }
 
