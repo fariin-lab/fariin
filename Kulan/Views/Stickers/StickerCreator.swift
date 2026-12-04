@@ -753,17 +753,22 @@ private struct StickerSaveView: View {
         }
         saving = true
         let picture = image.cgImage
+        // ⛔ IN AT ONCE (owner 2026-12-03): the sticker is in my stickers before the page closes; the
+        // hidden search words (SPEC 17.4, a second or two of Vision) used to be awaited first. They
+        // are made after, and its upload is held until they are on it (`applyTerms`).
+        let made: Sticker
+        do {
+            made = try StickerStore.shared.addMine(png: png, emoji: "🙂", origin: origin, holdUpload: true)
+        } catch {
+            saving = false
+            saveError = "The sticker couldn't be saved. Check your free space and try again."
+            return
+        }
         Task { @MainActor in
-            // The hidden search words, read from the sticker on this phone (SPEC 17.4).
             let words = await StickerAutoTerms.forImage(picture)
-            let made: Sticker
-            do {
-                made = try StickerStore.shared.addMine(png: png, emoji: "🙂", keywords: words, origin: origin)
-            } catch {
-                saving = false
-                saveError = "The sticker couldn't be saved. Check your free space and try again."
-                return
-            }
+            StickerStore.shared.applyTerms(words, to: made.stickerId)
+        }
+        Task { @MainActor in
             guard sends else {
                 // From the photo viewer (SPEC 17.7): kept in my stickers, nothing sent.
                 StickerCreatorDoor.close { StickerSavedNote.show("Sticker created") }

@@ -496,6 +496,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
                                                name: StickerStore.artArrived, object: nil)
         cardView.addSubview(flashLabel)   // last: over the grids and the bars
         watchLibrary()
+        watchStore()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -754,6 +755,37 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             guard sections.indices.contains(ip.section), !isCreate(ip), let s = sticker(at: ip),
                   let c = grid.cellForItem(at: ip) as? StickerCell else { continue }
             c.setNote(StickerTileActions.noteText(for: s))
+            c.setUpload(Self.uploadMark(for: s))
+        }
+    }
+
+    /// ⛔ A NEW STICKER SHOWS AT ONCE (owner 2026-12-03). The panel used to read the store only when
+    /// it came back on screen, so a sticker added while it was up (a video still encoding when
+    /// Create was tapped, one made on another phone) waited for the next open. A sticker that joins
+    /// Saved now redraws the shelves in place. Only Saved is watched: Recently Used keeps its order
+    /// while the panel is up (a send must not reshuffle the tiles under the finger).
+    private func watchStore() {
+        withObservationTracking {
+            _ = StickerStore.shared.favorites
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.watchStore()
+                guard self.window != nil, !self.editing else { return }
+                let shown = Set(self.sections.first(where: { $0.shelf == .favorites })?.stickers.map(\.id) ?? [])
+                let now = StickerStore.shared.favoritesShown.map(\.id)
+                if now.contains(where: { !shown.contains($0) }) { self.reload(animated: true) }
+            }
+        }
+    }
+
+    /// The ring while a sticker I made is still uploading, the retry mark when its upload failed.
+    private static func uploadMark(for s: Sticker) -> StickerCell.UploadMark {
+        guard s.isMine, StickerFeatures.library else { return .none }
+        switch s.uploadState {
+        case .local?, .uploading?: return .uploading
+        case .failed?: return .failed
+        default: return .none
         }
     }
 
@@ -1987,6 +2019,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             c.show(url: StickerStore.shared.fileURL(for: s), pixelSize: px)
         }
         c.setNote(StickerTileActions.noteText(for: s))
+        c.setUpload(Self.uploadMark(for: s))
         let shelf = sections[ip.section].shelf
         c.setChecking(editing && shelf.editable, on: picked.contains("\(shelf.key)|\(s.id)"))
         c.accessibilityLabel = VideoStickerView.voiceLabel(emoji: s.emoji, moving: s.isVideo)
@@ -2057,6 +2090,13 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             updateDeleteButton()
             return
         }
+        // A sticker I made whose upload failed: a tap tries it again (owner 2026-12-03); Send and
+        // Delete stay on the long press.
+        if Self.uploadMark(for: s) == .failed {
+            StickerLibrary.shared.retry(s)
+            refreshNotes()
+            return
+        }
         send(s)
     }
 }
@@ -2083,11 +2123,32 @@ private final class StickerCell: UICollectionViewCell {
     /// An empty set's one line (2026-12-01).
     private let hintLabel = UILabel()
 
+    /// A sticker I made: still uploading (a small turning ring) or failed (a retry mark; a tap retries).
+    enum UploadMark { case none, uploading, failed }
+    private let markBack = UIView()
+    private let ring = CAShapeLayer()
+    private let retryGlyph = UIImageView(image: UIImage(systemName: "arrow.clockwise",
+                                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
+    private var mark: UploadMark = .none
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.addSubview(player)
         video.isHidden = true
         contentView.addSubview(video)
+        markBack.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        markBack.isUserInteractionEnabled = false
+        markBack.isHidden = true
+        ring.fillColor = UIColor.clear.cgColor
+        ring.strokeColor = UIColor.white.cgColor
+        ring.lineWidth = 2
+        ring.lineCap = .round
+        ring.strokeStart = 0
+        ring.strokeEnd = 0.7
+        markBack.layer.addSublayer(ring)
+        retryGlyph.tintColor = .white
+        retryGlyph.contentMode = .center
+        markBack.addSubview(retryGlyph)
         note.font = .systemFont(ofSize: 9, weight: .semibold)
         note.textColor = .secondaryLabel
         note.textAlignment = .center
@@ -2127,6 +2188,7 @@ private final class StickerCell: UICollectionViewCell {
         contentView.addSubview(plus)
         check.contentMode = .scaleAspectFit
         contentView.addSubview(check)
+        contentView.addSubview(markBack)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2145,6 +2207,39 @@ private final class StickerCell: UICollectionViewCell {
         moreLabel.frame = CGRect(x: (contentView.bounds.width - side) / 2, y: (contentView.bounds.height - side) / 2, width: side, height: side)
         moreLabel.layer.cornerRadius = moreLabel.bounds.width / 2
         hintLabel.frame = contentView.bounds.insetBy(dx: 4, dy: 0)
+        let m: CGFloat = 20
+        markBack.frame = CGRect(x: contentView.bounds.width - m - 3, y: 3, width: m, height: m)
+        markBack.layer.cornerRadius = m / 2
+        ring.frame = markBack.bounds
+        ring.path = UIBezierPath(ovalIn: markBack.bounds.insetBy(dx: 4, dy: 4)).cgPath
+        retryGlyph.frame = markBack.bounds
+    }
+
+    func setUpload(_ m: UploadMark) {
+        mark = m
+        markBack.isHidden = m == .none
+        ring.isHidden = m != .uploading
+        retryGlyph.isHidden = m != .failed
+        if m == .uploading { spinRing() } else { ring.removeAnimation(forKey: "spin") }
+        accessibilityHint = m == .failed ? "Upload failed. Double tap to try again." : nil
+    }
+
+    /// The ring turns while on screen; Reduce Motion keeps it still.
+    private func spinRing() {
+        guard mark == .uploading, window != nil, !UIAccessibility.isReduceMotionEnabled,
+              ring.animation(forKey: "spin") == nil else { return }
+        let a = CABasicAnimation(keyPath: "transform.rotation.z")
+        a.fromValue = 0
+        a.toValue = CGFloat.pi * 2
+        a.duration = 0.9
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        ring.add(a, forKey: "spin")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        spinRing()
     }
 
     func showHint(_ text: String) {
@@ -2260,6 +2355,7 @@ private final class StickerCell: UICollectionViewCell {
         video.alpha = 1
         video.clear()
         note.isHidden = true
+        setUpload(.none)
     }
 }
 

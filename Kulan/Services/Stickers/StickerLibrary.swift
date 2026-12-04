@@ -78,6 +78,9 @@ struct StickerLibRecord: Codable, Equatable {
     var noPopular: Bool? = nil       // the maker's "Don't show in Popular"
     var askTriedAt: Double? = nil    // this phone: last try to send the picked copy
     var sentOnce = false
+    /// Shown in my stickers at once, the upload waits for its hidden search words (StickerAutoTerms
+    /// runs after the tile is in, 2026-12-03); `release` lets it go. Never saved past a relaunch.
+    var hold: Bool? = nil
 }
 
 extension Sticker {
@@ -180,9 +183,27 @@ final class StickerLibrary {
     // MARK: Made stickers in and out
 
     /// A new made sticker: a record, then the outbox. Without a sticker host it waits as `.local`.
-    func enqueue(_ s: Sticker) {
+    /// `hold`: the tile is in my stickers now, the upload starts at `release` (its search words are
+    /// still being made, and they are sealed into the upload).
+    func enqueue(_ s: Sticker, hold: Bool = false) {
         guard s.source == .mine else { return }
-        if records[s.stickerId] == nil { records[s.stickerId] = StickerLibRecord(sid: s.stickerId) }
+        if records[s.stickerId] == nil {
+            var r = StickerLibRecord(sid: s.stickerId)
+            if hold { r.hold = true }
+            records[s.stickerId] = r
+        }
+        save()
+        StickerOutbox.shared.kick()
+    }
+
+    /// True while a new sticker's upload waits for `release`.
+    func isHeld(_ id: String) -> Bool { record(for: id)?.hold == true }
+
+    /// The held upload goes into the queue.
+    func release(_ id: String) {
+        let id = currentId(id)
+        guard records[id]?.hold == true else { return }
+        records[id]?.hold = nil
         save()
         StickerOutbox.shared.kick()
     }
@@ -542,6 +563,8 @@ final class StickerLibrary {
             aliases = s.aliases
             // A run killed mid-upload: back in line.
             for (id, r) in records where r.upload == .uploading { records[id]?.upload = .local }
+            // Killed before its search words were done: it uploads without them.
+            for (id, r) in records where r.hold == true { records[id]?.hold = nil }
         }
     }
 

@@ -354,8 +354,9 @@ final class StickerStore {
     @discardableResult
     /// `keywords`: the hidden search words the phone made from the picture (StickerAutoTerms).
     /// `origin`: where the picture came from; nil = made here (or kept from a chat with `keepingId`).
+    /// `holdUpload`: made here, its search words still to come (`applyTerms` starts the upload).
     func addMine(png: Data, emoji: String, keepingId: String? = nil, keywords: [String] = [],
-                 origin: StickerOrigin? = nil) throws -> Sticker {
+                 origin: StickerOrigin? = nil, holdUpload: Bool = false) throws -> Sticker {
         if let keepingId, let i = favorites.firstIndex(where: { $0.packId == "mine" && $0.stickerId == keepingId }) {
             let s = favorites.remove(at: i)
             favorites.insert(s, at: 0)
@@ -388,7 +389,7 @@ final class StickerStore {
         favorites.insert(s, at: 0)
         save()
         if let uid = Auth.auth().currentUser?.uid { StickerBackup.uploadMine(png, id: id, uid: uid) }
-        StickerLibrary.shared.enqueue(s)   // 2026-12-01: kept on our server once (StickerOutbox)
+        StickerLibrary.shared.enqueue(s, hold: holdUpload)   // 2026-12-01: kept on our server once (StickerOutbox)
         return s
     }
 
@@ -402,7 +403,7 @@ final class StickerStore {
     func addMade(kind: StickerKind, main: Data, poster: Data?, thumb: Data?, mini: String?,
                  durMs: Int?, emojis: [String], keywords: [String],
                  origin: StickerOrigin = .made, sourceSid: String? = nil,
-                 intoSaved: Bool = true) throws -> Sticker {
+                 intoSaved: Bool = true, holdUpload: Bool = false) throws -> Sticker {
         let emojiList = Array(emojis.filter { !$0.isEmpty }.prefix(VideoStickerSpec.maxEmojis))
         let emoji0 = emojiList.first ?? "🙂"
         var keptOrigin = origin
@@ -432,8 +433,26 @@ final class StickerStore {
         }
         // Old phones restore image stickers from the account copy (SPEC 2.5 keeps writing it for now).
         if kind == .image, let uid = Auth.auth().currentUser?.uid { StickerBackup.uploadMine(main, id: id, uid: uid) }
-        StickerLibrary.shared.enqueue(s)
+        StickerLibrary.shared.enqueue(s, hold: holdUpload)
         return s
+    }
+
+    /// ⛔ THE NEW STICKER IS IN AT ONCE (owner 2026-12-03: "it must appear immediately"). The maker
+    /// adds it with `holdUpload` before the on-phone search words are made (StickerAutoTerms takes a
+    /// second or two); they arrive here, go on the sticker, and only then does its upload start, so
+    /// the sealed copy carries them. A sticker deleted meanwhile, or one not held (an existing
+    /// sticker the same bytes matched), is left alone.
+    func applyTerms(_ keywords: [String], to stickerId: String) {
+        let lib = StickerLibrary.shared
+        guard lib.isHeld(stickerId) else { return }
+        let id = lib.currentId(stickerId)
+        let words = Array(keywords.prefix(VideoStickerSpec.maxKeywords))
+        if !words.isEmpty, var s = favorites.first(where: { $0.source == .mine && $0.stickerId == id })
+                            ?? recents.first(where: { $0.source == .mine && $0.stickerId == id }) {
+            s.keywords = words
+            update(s)
+        }
+        lib.release(id)
     }
 
     /// A made sticker's fields changed (the library filled its sha, a migration set its origin...).

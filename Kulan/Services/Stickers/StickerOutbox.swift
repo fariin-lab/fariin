@@ -68,7 +68,8 @@ final class StickerOutbox {
             let inSaved = Set(order)
             order += StickerSets.shared.mineIds().filter { !inSaved.contains($0) }
             let waiting = order.compactMap { id -> StickerLibRecord? in
-                guard let r = lib.record(for: id), r.upload == .local || r.upload == .uploading else { return nil }
+                guard let r = lib.record(for: id), r.upload == .local || r.upload == .uploading,
+                      r.hold != true else { return nil }
                 return r
             }
             guard !waiting.isEmpty else { return }
