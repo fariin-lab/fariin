@@ -8428,12 +8428,12 @@ struct ThreadView: View {
         // visitor and a channel not followed all get the same header.
         if let p = guest?.preview, p.isChannel {
             return .custom([ChatNavigationItem.BarButton(
-                id: "chshare", image: "ic_share_up", accessibilityLabel: "Share",
+                id: "chshare", image: "ic_share_up_line", accessibilityLabel: "Share",
                 action: { ChannelViewerBar.share(guest: p) })])
         }
         if let conv = conversation, conv.isChannel, !conv.users.contains(me) {
             return .custom([ChatNavigationItem.BarButton(
-                id: "chshare", image: "ic_share_up", accessibilityLabel: "Share",
+                id: "chshare", image: "ic_share_up_line", accessibilityLabel: "Share",
                 action: { ChannelViewerBar.share(conv) })])
         }
         // My own channel (an admin, the composer at the bottom): Search, top right (owner 2026-11-07).
