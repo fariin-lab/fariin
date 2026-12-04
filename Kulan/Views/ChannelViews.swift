@@ -89,40 +89,13 @@ struct ChannelFollowerBar: View {
     /// tap it settles into a light glass Mute. A tap mutes or unmutes; press and hold for the timed
     /// choices, the same ones the channel's page offers (`GroupInfoView.muteMenuItems`).
     private var followMorph: some View {
+        // ⛔ OWNER 2026-12-04 (simplify, "do what the reference app does"): no "add chat" / chat
+        // options button; Follow puts the channel in Chats, Leave Channel on the profile takes it
+        // out. Search shows once followed. Sides come from systemBarChrome (no extra 16).
         HStack(spacing: ChannelViewerBar.spacing) {
-            leftButton
             followCapsule
-            ChannelBarSearchButton(action: onSearch)
+            if following { ChannelBarSearchButton(action: onSearch) }
         }
-        .padding(.horizontal, 16)
-    }
-
-    /// The left round button: Follow ("add chat") until followed, then the chat's own choices.
-    @ViewBuilder private var leftButton: some View {
-        if following {
-            Menu {
-                Button(archived ? "Unarchive" : "Archive") { setArchived(!archived) }
-                // The News bar's Remove from Chats: 5 s Undo, the page stays and shows Follow.
-                Button("Remove from Chats", role: .destructive) {
-                    undo.start(cid: conv.id, title: conv.title, kind: .newsUnfollow)
-                }
-            } label: {
-                ChannelViewerBar.round(asset: ChannelViewerBar.chatIcon)
-            }
-            .accessibilityLabel("Chat options")
-        } else {
-            Button { follow() } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
-                .buttonStyle(.plain)
-                .disabled(joined)
-                .accessibilityLabel("Add to Chats")
-        }
-    }
-
-    private var archived: Bool { follows.allIncludingNews[conv.id]?.archived ?? false }
-
-    private func setArchived(_ on: Bool) {
-        let id = conv.id
-        Task { _ = await ChatService.setArchived(id, on) }
     }
 
     private var followCapsule: some View {

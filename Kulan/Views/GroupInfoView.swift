@@ -755,6 +755,20 @@ struct GroupInfoView: View {
         }
     }
 
+    /// "Add to News" / "Remove from News" on the page (owner 2026-12-04): a News-only follow, never Chats.
+    private func setNewsFromPage(_ on: Bool) {
+        let id = cid
+        Task { @MainActor in
+            do {
+                if on { _ = try await NewsChannelNews.shared.addToNews(cid: id) }
+                else { _ = try await NewsChannelNews.shared.setNews(cid: id, on: false) }
+                ToastNotice.show(on ? "Added to News" : "Removed from News")
+            } catch {
+                ToastNotice.show(NewsError(channelError: error).barWords)
+            }
+        }
+    }
+
     private func unfollowNow() {
         // ⛔ GONE AT THE TAP (owner 2026-11-08: "Leaving..." sat on the row while the server
         // answered). The channel closes and leaves the list at once; the server unfollows behind.
@@ -1253,6 +1267,19 @@ struct GroupInfoView: View {
                     } else {
                         ProfileInfoRow(title: following ? "Following…" : "Follow Channel", icon: "person.badge.plus",
                                        chevron: false) { followFromPage() }
+                        // ⛔ OWNER 2026-12-04: Follow puts the channel in Chats; "Add to News" is the one
+                        // separate choice (News only, not in Chats). Remove from Chats = Leave Channel.
+                        if NewsFeature.isOn, conv?.isPublic == true {
+                            rowDivider
+                            if NewsChannelNews.shared.status(cid) == .newsOnly {
+                                ProfileInfoRow(title: "Remove from News", icon: "minus.circle", tint: Self.exitRed,
+                                               chevron: false) { setNewsFromPage(false) }
+                            } else {
+                                ProfileInfoRow(title: "Add to News", icon: "newspaper", chevron: false) {
+                                    setNewsFromPage(true)
+                                }
+                            }
+                        }
                     }
                 }
                 .profileSurface(plain: cardColor)

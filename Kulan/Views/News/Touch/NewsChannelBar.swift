@@ -69,7 +69,6 @@ struct NewsChannelBar: View {
         // "add chat" and Search round buttons arrive once they follow.
         let sides = label != .addToNews
         HStack(spacing: ChannelViewerBar.spacing) {
-            if sides { leftButton(label, f).transition(.scale(scale: 0.6).combined(with: .opacity)) }
             NewsChannelIsland(text: centreText(label, f), filled: label.filled, pressed: pressed, settle: settle)
                 .overlay { control(label, f) }
                 .frame(maxWidth: .infinity)
@@ -135,33 +134,6 @@ struct NewsChannelBar: View {
         }
     }
 
-    /// The left round button: "add chat" until the channel is in Chats, then the chat's choices.
-    @ViewBuilder private func leftButton(_ label: NewsBarLabel, _ f: NewsBarFacts) -> some View {
-        switch label {
-        case .addToNews, .legacy:
-            Button { addToChats() } label: { ChannelViewerBar.round(asset: ChannelViewerBar.addIcon) }
-                .buttonStyle(.plain)
-                .disabled(state.isBusy)
-                .accessibilityLabel("Add to Chats")
-        case .addedToNews:
-            Menu {
-                Button("Add to Chats") { addToChats() }
-                Button("Remove from News", role: .destructive) { removeFromNews() }
-            } label: {
-                ChannelViewerBar.round(asset: ChannelViewerBar.addIcon)
-            } primaryAction: {
-                addToChats()
-            }
-            .disabled(state.isBusy)
-            .accessibilityLabel("Add to Chats")
-            .accessibilityHint("Press and hold for more choices")
-        case .addedToChats:
-            Menu { chatsMenu(f) } label: { ChannelViewerBar.round(asset: ChannelViewerBar.chatIcon) }
-                .disabled(state.isBusy)
-                .accessibilityLabel("Chat options")
-        }
-    }
-
     /// A menu's press: the island scales, and on the way down (a menu opens on touch-down) it
     /// finishes any running roll or paint so the menu grows out of the settled capsule.
     private func menuPress(_ down: Bool) {
@@ -184,54 +156,29 @@ struct NewsChannelBar: View {
         }
     }
 
-    @ViewBuilder private func chatsMenu(_ f: NewsBarFacts) -> some View {
-        Button(f.archived ? "Unarchive" : "Archive") { archive(!f.archived) }
-        if f.follow == .chats {
-            Button("Move to News") { moveToNews() }
-            Button("Remove from Chats", role: .destructive) { removeFromChats() }
-        }
-    }
-
     // MARK: Actions
 
-    /// Follow (centre) while not following: a follow into News only (owner 2026-12-03).
+    /// Follow (centre) while not following: a normal follow, into Chats (owner 2026-12-04).
     private func follow(_ f: NewsBarFacts) {
         pressed = false
         // "Remove from Chats" still inside its 5 s: take it back, the channel stays in Chats.
         if undo.newsUnfollowWaiting(cid) { undo.undo(); return }
         // Its unfollow is already on the way: wait for it (the bar stays "Follow").
         guard !f.removingFromChats else { return }
-        // ⛔ OWNER 2026-12-03 (build 1304, "when I follow, add to chat happens automatically"):
-        // Follow puts the channel in News only. Chats is the separate "add chat" button that shows
-        // after the follow.
-        followInNews()
+        // ⛔ OWNER 2026-12-04 (simplify): Follow = a normal follow, the channel goes to Chats. No
+        // "Add to Chats" anywhere; Remove from Chats = Leave Channel on the profile; "Add to News"
+        // (News only) lives on the profile.
+        addToChats(done: "Following")
     }
 
-    private func followInNews() {
-        guard NetworkState.shared.isOnline else { Self.say(NewsError(reason: .network).barWords); return }
-        run(.addNews, done: "Following") { _ = try await NewsChannelNews.shared.addToNews(cid: cid) }
-    }
-
-    private func moveToNews() {
-        run(.demote, done: "Moved to News") { _ = try await NewsChannelNews.shared.setNews(cid: cid, on: true) }
-    }
-
-    private func removeFromNews() {
-        run(.removeNews, done: "Removed from News") { _ = try await NewsChannelNews.shared.setNews(cid: cid, on: false) }
-    }
-
-    private func addToChats() {
+    private func addToChats(done: String = "Following") {
         guard NetworkState.shared.isOnline else { Self.say(NewsError(reason: .network).barWords); return }
         let handOver = onJoinedChats
-        run(.addChats, done: "Added to Chats", failWords: { $0.localizedDescription }) {
+        run(.addChats, done: done, failWords: { $0.localizedDescription }) {
             let status = try await ChannelService.follow(cid: cid)
             guard status != "requested" else { throw NewsBarRequested() }
             handOver?()
         }
-    }
-
-    private func removeFromChats() {
-        undo.start(cid: cid, title: title, kind: .newsUnfollow)
     }
 
     private func mute(_ until: Double) {
@@ -252,14 +199,6 @@ struct NewsChannelBar: View {
         // The toast after the write says yes, not before.
         Task { @MainActor in
             if await ChatService.setMute(id, until: until) { Self.say(on ? "Notifications off" : "Notifications on") }
-            else { Self.say("Couldn't change that. Try again.") }
-        }
-    }
-
-    private func archive(_ on: Bool) {
-        let id = cid
-        Task { @MainActor in
-            if await ChatService.setArchived(id, on) { Self.say(on ? "Archived" : "Unarchived") }
             else { Self.say("Couldn't change that. Try again.") }
         }
     }
