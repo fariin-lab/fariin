@@ -76,7 +76,8 @@ struct NewsChannelBar: View {
             if sides { ChannelBarSearchButton(action: onSearch).transition(.scale(scale: 0.6).combined(with: .opacity)) }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: sides)
-        .padding(.horizontal, 16)
+        // Owner 2026-12-03 late: the side gaps equal the gap under the bar. `systemBarChrome` sets
+        // both from the device's bottom inset; an extra 16 here made the sides about 45 pt.
         .frame(maxWidth: .infinity)
         .systemBarChrome()
         .onChange(of: f) { _, next in state.observe(next, now: Date()) }
