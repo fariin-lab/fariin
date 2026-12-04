@@ -330,8 +330,14 @@ enum BubbleText {
             let gap: CGFloat = 4
             let a = NSTextAttachment()
             a.image = paddedViewsIcon(eye, side: side, gap: gap, color: color)
-            a.bounds = CGRect(x: 0, y: font.capHeight / 2 - side / 2,
-                              width: side + gap, height: side)
+            // Owner 2026-12-04 ("looks incomplete"): centred on the digits, the ink went ~2.6 pt
+            // under the baseline, past the line's descent, and the base line of the chart was cut
+            // off. The ink's bottom now sits 1.5 pt under the baseline (inside the descent), and
+            // the icon is never lower than centred.
+            let centred = font.capHeight / 2 - side / 2
+            let inkBottomAt: CGFloat = -min(1.5, abs(font.descender) - 0.5)
+            let y = max(centred, inkBottomAt - side / 24)
+            a.bounds = CGRect(x: 0, y: y, width: side + gap, height: side)
             let eyeStr = NSMutableAttributedString(attachment: a)
             eyeStr.addAttribute(viewsEyeKey, value: true, range: NSRange(location: 0, length: eyeStr.length))
             s.append(eyeStr)
