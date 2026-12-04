@@ -809,6 +809,10 @@ final class MessageRowView: UIView {
     private let rim = BubbleShapeView()
     private let highlight = BubbleShapeView()
     private var bubbleDark = false   // the bubble's last palette, for the jump flash's tint
+    /// The sticker or big emoji a jump flash is pulsing right now (`pulseBareJump`), so a recycled
+    /// row can stop it.
+    private weak var jumpPulsed: UIView?
+    private static let jumpPulseKey = "jumpPulse"
     private let bodyLabel = UILabel()
     /// Custom emoji in the words, moving over the label (owner 2026-11-28, `CustomEmojiGlyphs`).
     private let emojiGlyphs = CustomEmojiGlyphs()
@@ -3373,7 +3377,22 @@ final class MessageRowView: UIView {
     /// fired by the LIST the moment its scroll animation ends (or at once when the row was already
     /// fully on screen), never by a timer and never by re-rendering the row.
     func performJumpHighlight() {
-        guard case .bubble = plan?.body, let path = highlight.shape.path else { return }
+        guard let p = plan, case .bubble(let b) = p.body else { return }
+        // ⛔ NO BOX ROUND A STICKER (owner 2026-12-03 screenshot: a grey square flashed round a
+        // sticker after a reply jump). A sticker and a big emoji have no bubble: their box is clear,
+        // square and wider than the art (it holds the time under it too), so a dimmer in that
+        // box's shape is a grey rectangle. The reference app tints the art itself instead. Here the
+        // art dims in its own outline (cut-out, pack art, the 22% video sticker corners, the
+        // emoji's glyphs), on the same 0.4 / 0.8 / 0.4 timing as the bubble flash below.
+        if b.fill == .clear {
+            if b.mediaPlan != nil {
+                if let art = mediaView?.stickerView { pulseBareJump(art) }
+            } else {
+                pulseBareJump(bodyLabel)
+            }
+            return
+        }
+        guard let path = highlight.shape.path else { return }
         let dimmer = CAShapeLayer()
         dimmer.path = path
         dimmer.frame = highlight.bounds
@@ -3402,6 +3421,23 @@ final class MessageRowView: UIView {
             dimmer.add(fadeOut, forKey: "fadeOut")
             CATransaction.commit()
         }
+    }
+
+    /// The jump flash for a row with no bubble: the art itself dims to 45% and comes back, so the
+    /// flash follows the art's own outline in light and dark alike. A presentation-only animation:
+    /// the view's own alpha is never written, so a row hidden for a lift or a zoom stays as it was.
+    private func pulseBareJump(_ v: UIView) {
+        let base = v.layer.opacity
+        let pulse = CAKeyframeAnimation(keyPath: "opacity")
+        pulse.values = [base, base * 0.45, base * 0.45, base]
+        pulse.keyTimes = [NSNumber(value: 0.0), NSNumber(value: 0.4 / 1.2),
+                          NSNumber(value: 0.8 / 1.2), NSNumber(value: 1.0)]
+        pulse.timingFunctions = [CAMediaTimingFunction(name: .easeOut),
+                                 CAMediaTimingFunction(name: .linear),
+                                 CAMediaTimingFunction(name: .easeIn)]
+        pulse.duration = 1.2
+        v.layer.add(pulse, forKey: Self.jumpPulseKey)
+        jumpPulsed = v
     }
 
     /// Write the tick straight onto the live view, ahead of the model round trip.
@@ -3435,6 +3471,8 @@ final class MessageRowView: UIView {
         bubbleBox.layer.removeAllAnimations()
         highlight.shape.removeAllAnimations()
         highlight.layer.sublayers?.forEach { $0.removeFromSuperlayer() }   // a jump flash still on it
+        jumpPulsed?.layer.removeAnimation(forKey: Self.jumpPulseKey)       // a sticker's flash still on it
+        jumpPulsed = nil
         // Owner audit 2026-10-06 chat #79: a notice or call row is the box a swipe translates
         // (`liftTarget`), so its transform is put back here as well, not only the bubble box's.
         noticeView?.transform = .identity
