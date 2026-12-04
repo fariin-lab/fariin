@@ -324,7 +324,8 @@ enum BubbleText {
         //    character was not applied on the phone (icon and digits touched), so never rely on it.
         if let v = m.views, let eye = UIImage(named: "ic_views_stats") {
             let font = BubbleMetrics.metaFont
-            let ink = (font.capHeight * 1.35).rounded(.up)
+            // Owner 2026-12-03 late ("looks small, add size but not too much"): 1.35 -> 1.6.
+            let ink = (font.capHeight * 1.6).rounded(.up)
             let side = ink * 24 / 22
             let gap: CGFloat = 4
             let a = NSTextAttachment()
