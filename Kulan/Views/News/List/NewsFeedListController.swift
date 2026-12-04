@@ -1909,8 +1909,21 @@ enum NewsListRow: Hashable {
             }
             return UITargetedPreview(view: cell, parameters: params)
         }
-        guard let faceCopy, let snap = cell.snapshotView(afterScreenUpdates: false) else {
+        // Snapshot with the real row showing (it is hidden while the menu is up, see below).
+        let wasHidden = cell.alpha
+        cell.alpha = 1
+        let snapView = cell.snapshotView(afterScreenUpdates: false)
+        cell.alpha = wasHidden
+        guard let faceCopy, let snap = snapView else {
             return UITargetedPreview(view: cell, parameters: params)
+        }
+        // The lift is a COPY, so UIKit leaves the real row where it was: the owner saw the post twice
+        // (2026-12-04). Hide the row and its floating face until the menu is down (dropLiftFaces).
+        cell.alpha = 0
+        liftHidden.append(cell)
+        if let head = runHead(of: ip.item), let face = avatarViews[head] {
+            face.alpha = 0
+            liftHidden.append(face)
         }
         let box = UIView(frame: cell.bounds)
         box.backgroundColor = .clear
@@ -1924,8 +1937,13 @@ enum NewsListRow: Hashable {
     /// The face copied into a protected row for its lift; taken out when the menu ends.
     private static let liftFaceTag = 0x4E46_4143
 
+    /// The real row and face hidden under a copied lift; shown again when the menu ends.
+    private var liftHidden: [UIView] = []
+
     private func dropLiftFaces() {
         for c in collectionView.visibleCells { c.viewWithTag(Self.liftFaceTag)?.removeFromSuperview() }
+        for v in liftHidden { v.alpha = 1 }
+        liftHidden.removeAll()
     }
 
     /// A tap on the card opens the post the ordinary way, once the menu is down.
