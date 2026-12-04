@@ -310,32 +310,35 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
     func create(send: Bool) {
         guard !finished else { return }
         finished = true
-        let ready = encoded?.version == recipeVersion
-        let toast = StickerMakingToast.show(making: !ready)
+        let readyOut = encoded?.version == recipeVersion ? encoded?.output : nil
+        let toast = StickerMakingToast.show(making: readyOut == nil)
         StickerCreatorDoor.sent = send
+        let typed = texts.map(\.text)
+        // ⛔ IN AT ONCE (owner 2026-12-03: the new sticker took seconds to reach the panel). The
+        // finished file goes into my stickers BEFORE the door closes, so the panel it goes back to
+        // already has it, with its upload ring. The search words are made after (they used to be
+        // awaited first, a second or two of Vision); the upload is held until they are on it.
+        let early = readyOut.flatMap { self.insertMade($0) }
         StickerCreatorDoor.close()
         player.stop()
         Task { @MainActor in
             let out: VideoStickerEncoder.Output
-            do {
-                out = try await self.awaitNewest()
-            } catch {
-                self.failedCreate(toast, StickerMakerError.encode.message)
-                return
-            }
-            let typed = self.texts.map(\.text)
-            let keywords = await StickerAutoTerms.forVideo(out.mp4, typed: typed)
-            let emojis = StickerTextRender.firstEmoji(self.texts).map { [$0] } ?? []
             let made: Sticker
-            do {
-                let mp4 = try Data(contentsOf: out.mp4)
-                made = try StickerStore.shared.addMade(kind: .video, main: mp4, poster: out.poster,
-                                                       thumb: out.thumb, mini: out.mini, durMs: out.durMs,
-                                                       emojis: emojis, keywords: keywords,
-                                                       origin: self.source.origin, sourceSid: self.editingSid)
-            } catch {
-                self.failedCreate(toast, "The sticker couldn't be saved. Check your free space and try again.")
-                return
+            if let readyOut, let early {
+                out = readyOut
+                made = early
+            } else {
+                do {
+                    out = try await self.awaitNewest()
+                } catch {
+                    self.failedCreate(toast, StickerMakerError.encode.message)
+                    return
+                }
+                guard let m = self.insertMade(out) else {
+                    self.failedCreate(toast, "The sticker couldn't be saved. Check your free space and try again.")
+                    return
+                }
+                made = m
             }
             try? FileManager.default.removeItem(at: out.mp4)
             self.encoded = nil
@@ -351,7 +354,23 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
             StickerMakerRecovery.clear()
             toast.ready(poster: out.posterImage)
             if send { NotificationCenter.default.post(name: StickerCreatorDoor.created, object: made) }
+            // The hidden search words, from the saved copy (the encoder's file is gone); the held
+            // upload starts once they are on the sticker.
+            let keywords = await StickerAutoTerms.forVideo(StickerStore.mp4File(made.stickerId), typed: typed)
+            StickerStore.shared.applyTerms(keywords, to: made.stickerId)
         }
+    }
+
+    /// The finished file into my stickers (first in Saved), its upload held for the search words.
+    /// Nil when it could not be written.
+    private func insertMade(_ out: VideoStickerEncoder.Output) -> Sticker? {
+        let emojis = StickerTextRender.firstEmoji(texts).map { [$0] } ?? []
+        guard let mp4 = try? Data(contentsOf: out.mp4) else { return nil }
+        return try? StickerStore.shared.addMade(kind: .video, main: mp4, poster: out.poster,
+                                                thumb: out.thumb, mini: out.mini, durMs: out.durMs,
+                                                emojis: emojis, keywords: [],
+                                                origin: source.origin, sourceSid: editingSid,
+                                                holdUpload: true)
     }
 
     /// Kept 2 minutes: a tap on the toast opens the editor where it was.

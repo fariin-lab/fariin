@@ -43,12 +43,18 @@ enum StickerCreatorDoor {
     /// Opened from the full-screen photo / video viewer's "..." menu (SPEC 17.7): nothing is sent
     /// and the chat's sticker panel is not brought back when it closes.
     @MainActor static var fromViewer = false
+    @MainActor private static var prewarmed = false
 
     @MainActor static func present(fromChat: Bool = true) {
         guard presented == nil, let top = WebLink.topViewController() else { return }
         sent = false
         Self.fromChat = fromChat
         fromViewer = false
+        // The cutout model loads while he picks a photo, not after (once per launch).
+        if !prewarmed {
+            prewarmed = true
+            Task.detached(priority: .utility) { StickerArtMaker.prewarm() }
+        }
         let host = DoorHost(rootView: StickerCreatorSheet())
         // The picker is a story surface: always dark, black behind its rounded corners.
         host.view.backgroundColor = .black
@@ -183,6 +189,17 @@ private struct StickerEditItem: Identifiable {
     let cg: CGImage             // the same pixels, for Vision
     let sourceKey: String?      // its tile in `MediaOpenRects` (.sticker); nil = no tile to fly from
     let arrival: EditorArrival
+    /// The cutout, started the moment the photo is picked (owner 2026-12-03: "Finding the subject"
+    /// took too long). It used to start only once the Save page was up, after the flight.
+    let art: Task<StickerArt?, Never>
+
+    init(photo: UIImage, cg: CGImage, sourceKey: String?, arrival: EditorArrival) {
+        self.photo = photo
+        self.cg = cg
+        self.sourceKey = sourceKey
+        self.arrival = arrival
+        art = Task.detached(priority: .userInitiated) { StickerArtMaker.makeArt(cg) }
+    }
 }
 
 // MARK: - The picker
@@ -723,7 +740,7 @@ private struct StickerSaveView: View {
     private func makeArt() async {
         guard art == nil else { return }
         let cg = item.cg
-        var made = await Task.detached(priority: .userInitiated) { StickerArtMaker.makeArt(cg) }.value
+        var made = await item.art.value   // started at the pick, usually done by the landing
         // 2026-10-17 (owner: his sticker came out as the whole photo): when Vision's mask finds
         // nothing, ask VisionKit's subject lift — the one the Photos app uses — before giving up.
         if let a = made, a.cutout == nil, let lifted = await StickerArtMaker.visionKitLift(cg) {
@@ -753,17 +770,22 @@ private struct StickerSaveView: View {
         }
         saving = true
         let picture = image.cgImage
+        // ⛔ IN AT ONCE (owner 2026-12-03): the sticker is in my stickers before the page closes; the
+        // hidden search words (SPEC 17.4, a second or two of Vision) used to be awaited first. They
+        // are made after, and its upload is held until they are on it (`applyTerms`).
+        let made: Sticker
+        do {
+            made = try StickerStore.shared.addMine(png: png, emoji: "🙂", origin: origin, holdUpload: true)
+        } catch {
+            saving = false
+            saveError = "The sticker couldn't be saved. Check your free space and try again."
+            return
+        }
         Task { @MainActor in
-            // The hidden search words, read from the sticker on this phone (SPEC 17.4).
             let words = await StickerAutoTerms.forImage(picture)
-            let made: Sticker
-            do {
-                made = try StickerStore.shared.addMine(png: png, emoji: "🙂", keywords: words, origin: origin)
-            } catch {
-                saving = false
-                saveError = "The sticker couldn't be saved. Check your free space and try again."
-                return
-            }
+            StickerStore.shared.applyTerms(words, to: made.stickerId)
+        }
+        Task { @MainActor in
             guard sends else {
                 // From the photo viewer (SPEC 17.7): kept in my stickers, nothing sent.
                 StickerCreatorDoor.close { StickerSavedNote.show("Sticker created") }
@@ -839,18 +861,57 @@ private enum StickerArtMaker {
         return StickerArt(cutout: liftSubject(image), rounded: rounded)
     }
 
+    /// The long side the subject is looked for at. The sticker is 512 px (the cutout at most ~484 of
+    /// it), so 1536 keeps a subject that fills a third of the photo at full sticker sharpness, while
+    /// the mask and the masked copy no longer work on 2048 px (owner 2026-12-03: too slow).
+    static let liftMaxPixel = 1536
+    /// One for every lift: making a Core Image context is itself slow (it was made per sticker).
+    private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
     /// Vision's foreground instance mask (iOS 17+), every instance, cropped to them.
     static func liftSubject(_ image: CGImage) -> UIImage? {
+        let input = scaled(image, maxPixel: liftMaxPixel) ?? image
         let request = VNGenerateForegroundInstanceMaskRequest()
-        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        let handler = VNImageRequestHandler(cgImage: input, orientation: .up, options: [:])
         do { try handler.perform([request]) } catch { return nil }
         guard let obs = request.results?.first, !obs.allInstances.isEmpty,
               let buffer = try? obs.generateMaskedImage(ofInstances: obs.allInstances, from: handler,
                                                         croppedToInstancesExtent: true)
         else { return nil }
         let ci = CIImage(cvPixelBuffer: buffer)
-        guard let cg = CIContext(options: nil).createCGImage(ci, from: ci.extent) else { return nil }
+        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return nil }
         return outlined(UIImage(cgImage: cg))
+    }
+
+    /// The model loads on its first use (most of the first sticker's wait): run it once on a tiny
+    /// picture when the maker opens, so the real photo finds it ready. Once per launch.
+    static func prewarm() {
+        let side = 64
+        guard let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+        ctx.setFillColor(UIColor.gray.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        guard let tiny = ctx.makeImage() else { return }
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        try? VNImageRequestHandler(cgImage: tiny, orientation: .up, options: [:]).perform([request])
+    }
+
+    /// A smaller copy when the long side is over `maxPixel`; nil when it is small enough already.
+    static func scaled(_ image: CGImage, maxPixel: Int) -> CGImage? {
+        let w = image.width, h = image.height
+        guard max(w, h) > maxPixel else { return nil }
+        let s = CGFloat(maxPixel) / CGFloat(max(w, h))
+        let nw = max(1, Int((CGFloat(w) * s).rounded())), nh = max(1, Int((CGFloat(h) * s).rounded()))
+        // 8-bit Display P3: wide enough for a P3 photo's colours, and always a valid 8-bit context
+        // (the page's copy may be extended-range sRGB, which an 8-bit context refuses).
+        let space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+        return ctx.makeImage()
     }
 
     /// ⛔ THE STICKER OUTLINE — owner 2026-10-18 (Save page redesign): the cutout gets the soft white
@@ -865,17 +926,23 @@ private enum StickerArtMaker {
         let scale = min(inner / w, inner / h)
         let fitted = CGSize(width: (w * scale).rounded(), height: (h * scale).rounded())
         let canvas = CGSize(width: fitted.width + 2 * pad, height: fitted.height + 2 * pad)
+        guard fitted.width >= 1, fitted.height >= 1 else { return image }
         let at = CGRect(origin: CGPoint(x: pad, y: pad), size: fitted)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
+        // The cutout at its final size ONCE: the ring below draws it 37 times, and each draw of the
+        // full-size cutout was a fresh downscale of up to 2048 px (most of the old wait after the mask).
+        let small = UIGraphicsImageRenderer(size: fitted, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: fitted))
+        }
         let renderer = UIGraphicsImageRenderer(size: canvas, format: format)
         let silhouette = renderer.image { ctx in
-            image.draw(in: at)
+            small.draw(in: at)
             for (count, radius) in [(24, outline), (12, outline / 2)] {
                 for k in 0..<count {
                     let a = CGFloat(k) / CGFloat(count) * 2 * .pi
-                    image.draw(in: at.offsetBy(dx: cos(a) * radius, dy: sin(a) * radius))
+                    small.draw(in: at.offsetBy(dx: cos(a) * radius, dy: sin(a) * radius))
                 }
             }
             UIColor.white.setFill()
@@ -883,7 +950,7 @@ private enum StickerArtMaker {
         }
         return renderer.image { _ in
             silhouette.draw(at: .zero)
-            image.draw(in: at)
+            small.draw(in: at)
         }
     }
 
