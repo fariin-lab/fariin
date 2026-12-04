@@ -673,6 +673,8 @@ struct ImageViewerView: View {
         // drawn at full opacity on the first frame, and the glass buttons played their own appear
         // bounce on top of it.
         .onAppear {
+            // Create Sticker is one tap away in "...": its cutout model loads now, not on that tap.
+            StickerCreatorDoor.warmUp()
             guard !chromeEntered else { return }
             withAnimation(.linear(duration: 0.15)) { chromeEntered = true }
         }

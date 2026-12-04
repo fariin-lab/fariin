@@ -55,16 +55,22 @@ enum StickerCreatorDoor {
         Self.fromChat = fromChat
         fromViewer = false
         // The cutout model loads while he picks a photo, not after (once per launch).
-        if !prewarmed {
-            prewarmed = true
-            Task.detached(priority: .utility) { StickerArtMaker.prewarm() }
-        }
+        warmUp()
         let host = DoorHost(rootView: StickerCreatorSheet())
         // The picker is a story surface: always dark, black behind its rounded corners.
         host.view.backgroundColor = .black
         host.overrideUserInterfaceStyle = .dark
         presented = host
         top.present(host, animated: true)
+    }
+
+    /// Loads the cutout model once per launch, off the main thread. The photo viewer calls it as it
+    /// opens (owner 2026-12-04: "Create Sticker from an opened photo takes long"): the model's first
+    /// load was most of that wait, and only the picker path warmed it.
+    @MainActor static func warmUp() {
+        guard !prewarmed, StickerFeatures.createPhoto else { return }
+        prewarmed = true
+        Task.detached(priority: .utility) { StickerArtMaker.prewarm() }
     }
 
     /// EDIT STICKER (owner 2026-10-19, from a custom sticker's sheet in a chat): the Save page
