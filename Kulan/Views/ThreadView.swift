@@ -8233,7 +8233,11 @@ struct ThreadView: View {
             // identical query is deduped away. "No results" that never filled in.
             await MainActor.run { searchCorpus = corpus; updateSearchMatches(force: true) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { searchFocused = true }
+        // Owner 2026-12-04 ("search bar appearing is lag"): the field was focused 0.15 s late, so
+        // the bar came in first and the keyboard followed. Now the next frame (the field is in the
+        // tree by then), rising together with the bar; the old delay stays as a fallback.
+        DispatchQueue.main.async { searchFocused = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { if uiMode == .search { searchFocused = true } }
     }
 
     private func closeSearch() {
