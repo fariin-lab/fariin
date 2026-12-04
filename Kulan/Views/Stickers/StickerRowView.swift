@@ -155,7 +155,7 @@ final class RowStickerView: UIView {
             // the shimmer itself. The 0.35 s check fired after `showTGS` but before that first frame
             // and put the shimmer back over the playing sticker, with nothing left to take it away.
             guard let self, self.generation == gen, self.art.contents == nil, !self.player.hasFrame,
-                  !self.isTGS else { return }
+                  !self.isTGS, self.videoMessage == nil else { return }
             self.skeleton.setActive(true)
         }
         Task { @MainActor [weak self] in
@@ -208,7 +208,11 @@ final class RowStickerView: UIView {
         videoMessage = m
         videoCid = cid
         applyVideoMask()
-        if art.contents != nil { showVideo() }
+        // Owner 2026-12-04 ("video sticker skeleton takes long"): the player waited for the
+        // bubble's poster, under a grey box. It starts now: it shows the tiny preview at once and
+        // loads its own still, and the grey box stays off a video sticker.
+        showVideo()
+        skeleton.setActive(false)
     }
 
     /// The player over the poster, handed the poster on screen so it starts with the same picture.
