@@ -1966,6 +1966,15 @@ enum NewsListRow: Hashable {
         card.isUserInteractionEnabled = false
         card.isAccessibilityElement = false
         card.layoutIfNeeded()
+        // The Full row's face floats outside the cells (the run's avatar layer), so a card built
+        // alone had none (owner 2026-12-04, "long press cant see avatar"). Its own face goes in its
+        // slot; a face still loading shows the placeholder and fills in.
+        let mx = NewsExpandedMetrics.self
+        let face = UIImageView(frame: CGRect(x: mx.avatarX, y: mx.avatarY, width: mx.avatar, height: mx.avatar))
+        NewsChannelFace.shape(face, side: mx.avatar)
+        face.isAccessibilityElement = false
+        card.contentView.addSubview(face)
+        _ = NewsChannelFace.show(p.channel, in: face, side: mx.avatar, still: { [weak face] in face?.window != nil })
         previewShown = (p, surface, CACurrentMediaTime())
         NewsReadMetrics.shared.noteInput()
         return NewsPostPreviewController(content: card, contentHeight: h, width: width, maxHeight: maxHeight)
