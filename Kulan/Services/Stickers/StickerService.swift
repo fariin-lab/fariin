@@ -192,13 +192,26 @@ enum StickerService {
         return (p.url, p.headers, id)
     }
 
-    /// Starts the server check; the answer arrives on `stickerTickets/{ticket}`.
+    enum LinkSign { case have(sha: String), upload(put: URL, headers: [String: String], uploadId: String) }
+
+    /// A shared set's public copy of my sticker: the one already public (made live), or a signed PUT.
+    static func linkSign(sid: String, kind: StickerKind, bytes: Int) async throws -> LinkSign {
+        let d = try await call("stkPublishSign", ["sid": sid, "kind": kind.rawValue, "bytes": bytes, "link": true])
+        if let sha = d["sha"] as? String, PublicSticker.isSha(sha) { return .have(sha: sha) }
+        guard let p = signedPut(d["put"]), let id = d["uploadId"] as? String, !id.isEmpty else { throw badReply }
+        return .upload(put: p.url, headers: p.headers, uploadId: id)
+    }
+
+    /// Starts the server check; the answer arrives on `stickerTickets/{ticket}`. `link`: a copy for a
+    /// shared set (live at once, outside Popular and search until approved).
     static func publish(uploadId: String, sid: String, emojis: [String], tags: [String],
-                        caption: String, lang: String) async throws -> String {
-        let d = try await call("stkPublish", ["uploadId": uploadId, "sid": sid,
-                                              "emojis": Array(emojis.prefix(VideoStickerSpec.maxEmojis)),
-                                              "tags": Array(tags.prefix(VideoStickerSpec.maxKeywords)),
-                                              "caption": String(caption.prefix(60)), "lang": lang])
+                        caption: String, lang: String, link: Bool = false) async throws -> String {
+        var args: [String: Any] = ["uploadId": uploadId, "sid": sid,
+                                   "emojis": Array(emojis.prefix(VideoStickerSpec.maxEmojis)),
+                                   "tags": Array(tags.prefix(VideoStickerSpec.maxKeywords)),
+                                   "caption": String(caption.prefix(60)), "lang": lang]
+        if link { args["link"] = true }
+        let d = try await call("stkPublish", args)
         guard let t = d["ticket"] as? String, !t.isEmpty else { throw badReply }
         return t
     }

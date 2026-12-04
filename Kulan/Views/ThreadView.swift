@@ -6664,6 +6664,12 @@ struct ThreadView: View {
             CallLinkDoor.open(key: key)
             return
         }
+        // A shared sticker set's link opens its page in the app (owner 2026-12-04).
+        if case .stickerSet(let name)? = KulanApp.route(from: url) {
+            inputFocused = false
+            SharedStickerSetDoor.present(name: name, loaded: nil)
+            return
+        }
         // ⛔ A USERNAME LINK OPENS THE CHAT, NOT A WEB PAGE — owner, 2026-10-03: tapping
         // https://fariin.com/u/kream in a message must open kream's chat in the app, the way the
         // reference app treats its own username links. Only the old kulan:// form was caught here,

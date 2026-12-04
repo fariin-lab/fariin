@@ -184,6 +184,8 @@ struct KulanApp: App {
                 }
                 _ = await StoryDoor.openLink(storyId: id, handle: handle)
             }
+        case .stickerSet(let name):
+            SharedStickerSetDoor.open(name: name)
         case .post(let name, let cid, let mid):
             // A channel post's link (owner 2026-11-08): the channel, at that post. Waits for a
             // session like a story link.
@@ -255,7 +257,7 @@ struct KulanApp: App {
     /// `name`: a bare fariin.com/<name> (2026-10-19 groups v2), a person's or a public group's @name.
     /// `post`: a channel post (2026-11-08), fariin.com/<name>/<id> for a public channel or
     /// fariin.com/c/<cid>/<id> for a private one (see `ChannelPostLink`).
-    enum DeepLink: Equatable { case user(String), group(String), story(String, handle: String?), call(key: String), name(String), adminInvite(String), widgetChat(String), widgetStory(String), widgetAddStory, post(name: String?, cid: String?, mid: String) }
+    enum DeepLink: Equatable { case user(String), group(String), story(String, handle: String?), call(key: String), name(String), adminInvite(String), widgetChat(String), widgetStory(String), widgetAddStory, post(name: String?, cid: String?, mid: String), stickerSet(String) }
 
     /// The web host every shared link points at. One constant, because the entitlement, the
     /// apple-app-site-association file on fariin.com and the parser below must all name the same
@@ -311,7 +313,7 @@ struct KulanApp: App {
     /// fariin.com's own pages and route prefixes: never a name (the panel refuses them too).
     static let sitePages: Set<String> = ["download", "privacy", "terms", "support", "help", "about", "faq",
         "news", "safety", "security", "reset", "admin", "console", "index", "g", "u", "s", "hc",
-        "call", "voice", "video", "link"]
+        "call", "voice", "video", "link", "addstickers"]
 
     static func safeSegment(_ value: String) -> Bool {
         !value.isEmpty && !value.contains("/") && value != "." && value != ".."
@@ -375,6 +377,12 @@ struct KulanApp: App {
                 guard Self.safeSegment(c), Self.safeSegment(m),
                       m.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { return nil }
                 return .post(name: nil, cid: c, mid: m)
+            }
+            // A shared sticker set (owner 2026-12-04): /addstickers/<name>.
+            if parts.count == 2, parts[0].lowercased() == "addstickers" {
+                let n = parts[1]
+                guard n.range(of: "^[A-Za-z][A-Za-z0-9_]{3,31}$", options: .regularExpression) != nil else { return nil }
+                return .stickerSet(n)
             }
             // A public channel's post link: /<name>/<post id> (2026-11-08). Not one of the site's own
             // two-part paths (/u/, /g/, /a/, /s/ and the rest), which are read below.

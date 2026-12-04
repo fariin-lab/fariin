@@ -152,6 +152,19 @@ struct StickerSetPage: View {
 
     private func footer(_ model: StickerSetModel) -> some View {
         HStack(spacing: 32) {
+            // Owner 2026-12-04: share a set by link (fariin.com/addstickers/<name>).
+            if !model.items.isEmpty {
+                if SharedStickerSets.shared.myLinks[model.id] != nil {
+                    Menu("Share") {
+                        Button("Share Link") { StickerSetShareActions.share(model) }
+                        Button("Stop Sharing", role: .destructive) { StickerSetShareActions.stop(model) }
+                    }
+                    .foregroundStyle(Color.fariinAction)
+                } else {
+                    Button("Share") { StickerSetShareActions.share(model) }
+                        .foregroundStyle(Color.fariinAction)
+                }
+            }
             Button("Rename") { rename(model) }
                 .foregroundStyle(.primary)
             Button("Delete Set") { confirmDelete(model) }

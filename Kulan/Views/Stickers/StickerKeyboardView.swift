@@ -158,13 +158,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private var chromeH: CGFloat = 0
 
     private enum Shelf: Equatable {
-        case recents, favorites, set(StickerSetModel), pack(StickerPack)
+        case recents, favorites, set(StickerSetModel), pack(StickerPack), shared(SharedStickerSet)
         var title: String {
             switch self {
             case .recents: return "Recently Used"
             case .favorites: return "Saved"   // 2026-12-01: Favorites is shown as "Saved" for stickers
             case .set(let st): return st.name
             case .pack(let p): return p.title
+            case .shared(let st): return st.title
             }
         }
         /// Only my own shelves can lose stickers; the packs are everyone's. A set loses a sticker
@@ -172,7 +173,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         var editable: Bool {
             switch self {
             case .recents, .favorites, .set: return true
-            case .pack: return false
+            case .pack, .shared: return false
             }
         }
         /// One key per shelf: "r", "f", "s:<setId>", "p:<packId>" (the grid diff and the picks).
@@ -182,6 +183,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             case .favorites: return "f"
             case .set(let st): return "s:" + st.id
             case .pack(let p): return "p:" + p.id
+            case .shared(let st): return "x:" + st.key
             }
         }
         var setId: String? { if case .set(let st) = self { return st.id }; return nil }
@@ -801,6 +803,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             var held = store.favoritesShown + store.recentsShown
             if setsOn {
                 StickerSets.shared.refreshIfStale()   // another phone's changes, at most once a minute
+                SharedStickerSets.shared.refresh()     // the sets I added from links, same pace
                 held += StickerSets.shared.sets.flatMap { StickerSets.shared.stickers(in: $0) }
             }
             // Stills for the first 40 moving / public tiles, MP4s for the first 15 (SPEC 7.1).
@@ -1273,6 +1276,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         // My sets, each its own shelf and tab after Saved (2026-12-01). An empty one shows a hint line.
         let mySets = setsOn ? StickerSets.shared.sets : []
         for st in mySets { s.append(Section(shelf: .set(st), stickers: StickerSets.shared.stickers(in: st))) }
+        // Sets I added from someone's link (owner 2026-12-04), each its own tab after mine.
+        for st in (setsOn ? SharedStickerSets.shared.added.filter(\.isLive) : []) {
+            s.append(Section(shelf: .shared(st), stickers: st.items.compactMap { StickerSets.shared.sticker(for: $0) }))
+        }
         for p in store.packs { s.append(Section(shelf: .pack(p), stickers: p.stickers, preview: !store.isAdded(p.id))) }
         sections = s
         let anyMine = !recents.isEmpty || !favorites.isEmpty || mySets.contains { !$0.items.isEmpty }
@@ -1455,6 +1462,31 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
                 let n = st.items.count
                 b.accessibilityLabel = "\(st.name), sticker set, \(n == 1 ? "1 sticker" : "\(n) stickers")"
                 b.menu = setStripMenu(st)
+            case .shared(let st):
+                if let item = st.coverItem, let cover = StickerSets.shared.sticker(for: item) {
+                    let still = StickerStillView()
+                    still.frame = CGRect(x: M.stripInset, y: M.stripInset,
+                                         width: M.stripCell - 2 * M.stripInset, height: M.stripCell - 2 * M.stripInset)
+                    still.show(cover, side: M.stripCell - 2 * M.stripInset)
+                    b.addSubview(still)
+                } else {
+                    b.setImage(UIImage(named: "ic_set_empty")?.stripIcon(), for: .normal)
+                }
+                b.accessibilityLabel = "\(st.title), added sticker set"
+                b.menu = UIMenu(children: [
+                    UIAction(title: "View Set", image: UIImage(named: "ic_list_reorder")) { _ in
+                        DispatchQueue.main.async { SharedStickerSetDoor.present(name: st.name, loaded: st) }
+                    },
+                    UIAction(title: "Share Link", image: UIImage(named: "ic_share_up_line")) { _ in
+                        DispatchQueue.main.async { SharedStickerSetDoor.shareLink(st.url) }
+                    },
+                    UIAction(title: "Remove", image: UIImage(named: "ic_trash"), attributes: .destructive) { [weak self] _ in
+                        Task { @MainActor in
+                            try? await SharedStickerSets.shared.setAdded(st, false)
+                            self?.flash("Stickers removed")
+                        }
+                    },
+                ])
             case .pack(let p):
                 let player = StickerPlayerView()
                 player.frame = CGRect(x: M.stripInset, y: M.stripInset,
@@ -1985,6 +2017,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         if case .pack(let p) = shelf, StickerStore.shared.isAdded(p.id) {
             h.title.text = shelf.title + " ›"
             h.onTitleTap = { [weak self] in self?.openPack(p) }
+        }
+        if case .shared(let st) = shelf {
+            h.title.text = shelf.title + " ›"
+            h.onTitleTap = { SharedStickerSetDoor.present(name: st.name, loaded: st) }
         }
         // A set's name opens its own page (2026-12-01, SETS-SPEC 3.5).
         if let setId = shelf.setId {

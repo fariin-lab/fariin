@@ -149,6 +149,7 @@ final class StickerSets {
     func start(uid: String) {
         if self.uid != uid { loadFile(uid: uid) }
         fetchNow()
+        SharedStickerSets.shared.refresh(force: true)
     }
 
     /// The sets file for the account signed in now, if `start` has not run yet (a Remove from Saved
@@ -160,6 +161,7 @@ final class StickerSets {
 
     /// Sign-out (StickerStore.wipe, which also removes the file with the sticker folder).
     func wipe() {
+        SharedStickerSets.shared.wipe()
         pushTask?.cancel(); pushTask = nil
         uid = nil
         base = []; tomb = [:]; rev = 0; pending = []; known = [:]
