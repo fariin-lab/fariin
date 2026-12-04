@@ -386,6 +386,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
             if d.object(forKey: "notif.inAppSound") as? Bool ?? true { opts.insert(.sound) }
             return opts
         }
+        // A story push from someone whose stories I hid or whom I blocked (owner 2026-12-03): none,
+        // even one already on its way when I hid them.
+        if (content.userInfo["kind"] as? String) == "story", content.userInfo["cid"] == nil, let author = content.userInfo["aid"] as? String,
+           StoryPrefs.isHidden(author) || BlockList.snapshot.contains(author) {
+            return []
+        }
         let cid = content.userInfo["cid"] as? String
         if let cid, cid == AppRouter.shared.activeChatId || cid == AppRouter.shared.repliesChatId { return [] }
         // A CHAT notification gets OUR banner, not the system one. The iOS drop-down reads as
@@ -469,6 +475,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
                 let shown = nudge
                 await MainActor.run { GroupCallRinging.shared.openNudge(shown) }
             }
+            return
+        }
+        // ⛔ "POSTED A NEW STORY" OPENS THAT STORY (owner 2026-12-03), not just the app: the author's
+        // stories in the viewer, starting at the new one. The push has carried `aid` and `storyId`
+        // since it was added. MainShell spends the intent (cold start, background and the foreground
+        // banner alike); a story gone, hidden or blocked lands on the Stories page instead.
+        // A chat push never takes this door (it carries `cid`; a story push never does).
+        if (info["kind"] as? String) == "story", info["cid"] == nil {
+            let aid = (info["aid"] as? String) ?? ""
+            let sid = (info["storyId"] as? String) ?? ""
+            guard !aid.isEmpty, !aid.contains("/"), !sid.contains("/") else { return }
+            await MainActor.run { AppRouter.shared.pendingStoryPush = StoryPushTap(author: aid, storyId: sid, at: Date()) }
             return
         }
         // A cid becomes a Firestore document id in ThreadView, where an empty or slashed one raises
@@ -696,6 +714,14 @@ extension Notification.Name {
     static let openPendingReplies = Notification.Name("AppRouter.openPendingReplies")
 }
 
+/// A tapped story push: whose story, which one (may be empty from an odd sender), and when.
+/// Equatable so MainShell can key a task on it; `at` makes two taps on the same story distinct.
+struct StoryPushTap: Equatable {
+    let author: String
+    let storyId: String
+    let at: Date
+}
+
 // App-wide navigation intents (deep links) + which chat is on screen.
 @Observable final class AppRouter {
     static let shared = AppRouter()
@@ -766,6 +792,8 @@ extension Notification.Name {
     /// L-48: a story or channel post link tapped before sign-in, opened once the app is on its main screen.
     var pendingStoryId: String?
     var pendingStoryHandle: String?
+    /// A tapped "Posted a new story" push (owner 2026-12-03), spent by MainShell.
+    var pendingStoryPush: StoryPushTap?
     var pendingPostLink: ChannelPostLink.Target?
     /// 2026-10-19 groups v2: the public group join page to show (GroupDirectory.open → `PublicGroupSheet` on the Chats tab).
     var pendingPublicGroup: PublicGroupTarget?

@@ -55,6 +55,38 @@ final class StoryNotifyStore {
         return true
     }
 
+    /// ⛔ HIDING SOMEONE'S STORIES ENDS THEIR STORY PUSHES (owner 2026-12-03: he hid a person and
+    /// still got "Posted a new story."). The hide is a phone-only list (`StoryPrefs.hiddenStories`)
+    /// the server cannot see, so the server's own record, `users/{me}/storyNotify/{them}`, goes.
+    /// Unhiding does not turn it back on: that stays the bell's job. Any thread; deletes nothing
+    /// that is not there.
+    nonisolated static func hidingAuthor(_ author: String) {
+        Task { @MainActor in StoryNotifyStore.shared.turnOff(author) }
+    }
+
+    private func turnOff(_ author: String) {
+        guard let me = Auth.auth().currentUser?.uid, !author.isEmpty, author != me, !author.contains("/") else { return }
+        on.remove(author)
+        FirestoreHub.db.collection("users").document(me)
+            .collection("storyNotify").document(author).delete()
+    }
+
+    /// Once per account on this phone: authors hidden BEFORE the hide learned to do this (or hidden
+    /// while signed out of the server) still had their bell on. One read of my own small list, and
+    /// only when something is hidden at all.
+    func sweepHidden() async {
+        guard let me = Auth.auth().currentUser?.uid else { return }
+        let key = "storyNotifyHiddenSweep1.\(me)"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let hidden = StoryPrefs.hiddenAuthors()
+        guard !hidden.isEmpty else { UserDefaults.standard.set(true, forKey: key); return }
+        guard let snap = try? await FirestoreHub.db.collection("users").document(me)
+            .collection("storyNotify").getDocuments(source: .server),
+              Auth.auth().currentUser?.uid == me else { return }   // offline: try again next launch
+        for d in snap.documents where hidden.contains(d.documentID) { turnOff(d.documentID) }
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
     private func load() async {
         guard let me = Auth.auth().currentUser?.uid else { on = []; loadedFor = nil; return }
         loadingFor = me
