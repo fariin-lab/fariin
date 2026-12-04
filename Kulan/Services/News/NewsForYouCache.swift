@@ -81,6 +81,29 @@ struct NewsForYouSnapshot: Codable, Equatable {
     var interestsAt: Int?
     var savedAt: Int64
 
+    init(v: Int = NewsForYouSnapshot.version, posts: [NewsPost], interestsAt: Int?, savedAt: Int64) {
+        self.v = v; self.posts = posts; self.interestsAt = interestsAt; self.savedAt = savedAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case v, posts, interestsAt, savedAt }
+    private struct Lossy: Decodable {
+        let post: NewsPost?
+        init(from decoder: Decoder) throws { post = try? NewsPost(from: decoder) }
+    }
+
+    /// ⛔ ONE POST THAT NO LONGER DECODES MUST NOT EMPTY THE PAGE (owner 2026-12-04, "News posts
+    /// loading takes more time"). The whole file failed on a single post an app update could not
+    /// read, so News opened on the skeleton and waited for the server (2-4 s when it starts cold).
+    /// Each post now decodes on its own; one that fails is left out.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decode(Int.self, forKey: .v)
+        posts = (try? c.decode([Lossy].self, forKey: .posts))?.compactMap(\.post) ?? []
+        interestsAt = try? c.decodeIfPresent(Int.self, forKey: .interestsAt)
+        savedAt = (try? c.decode(Int64.self, forKey: .savedAt)) ?? 0
+        if let at = interestsAt, at > posts.count { interestsAt = posts.count }
+    }
+
     /// The snapshot of `items`: its first 300 posts / interests items, hidden ones left out.
     static func make(items: [NewsItem], hiddenChannels: Set<String>, hiddenPostKeys: Set<String>, nowMs: Int64)
         -> NewsForYouSnapshot {
