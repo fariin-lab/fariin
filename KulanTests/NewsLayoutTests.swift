@@ -615,8 +615,8 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(summary.height, 70)
         let card = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                               expanded: false, pitch: 22, media: [], hasCard: true)
-        XCTAssertEqual(card.card, CGRect(x: 68, y: 25, width: 309, height: 56))
-        XCTAssertEqual(card.height, 99)
+        XCTAssertEqual(card.card, CGRect(x: 68, y: 33, width: 309, height: 56))
+        XCTAssertEqual(card.height, 107)
         // Nothing to show still fits the 44 pt avatar (8 + 44 + 18).
         let empty = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                                expanded: false, pitch: 22, media: [], hasCard: false)
@@ -646,8 +646,8 @@ final class NewsLayoutTests: XCTestCase {
 
         let row = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
                                              expanded: false, pitch: 22, media: [], hasCard: true, card: 180)
-        XCTAssertEqual(row.card, CGRect(x: 68, y: 25, width: 309, height: 180))
-        XCTAssertEqual(row.height, 223)
+        XCTAssertEqual(row.card, CGRect(x: 68, y: 33, width: 309, height: 180))
+        XCTAssertEqual(row.height, 231)
         let withText = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
                                                   expanded: false, pitch: 22, media: [], hasCard: true, card: 88)
         XCTAssertEqual(withText.card, CGRect(x: 68, y: 53, width: 309, height: 88))

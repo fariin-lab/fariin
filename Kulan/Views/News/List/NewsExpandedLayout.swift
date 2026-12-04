@@ -137,6 +137,8 @@ enum NewsExpandedMetrics {
     /// The summary of a post with no text, no media and no card ("Voice message", ...).
     static let summaryPitch: CGFloat = 20
     static let galleryGap: CGFloat = 6
+    /// A card that is the post's first block: its gap under the channel line.
+    static let cardTopGap: CGFloat = 8
     /// Above the photos: 12 pt under whatever comes before them (the picture).
     static let mediaGap: CGFloat = 12
     /// One photo: the gallery's whole width, its own shape up to 4:5 tall (`singleMaxRatio` =
@@ -308,7 +310,9 @@ enum NewsExpandedMetrics {
             above = true
         }
         if hasCard {
-            if above { y += galleryGap }
+            // Owner 2026-12-03 late ("article card touches the name and views"): a card with
+            // nothing above it still keeps clear of the channel line.
+            y += above ? galleryGap : cardTopGap
             let h = max(1, card ?? cardHeight)
             l.card = CGRect(x: column, y: y, width: col, height: h)
             y += h
