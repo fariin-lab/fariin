@@ -52,6 +52,22 @@ final class ChannelStoryCounts {
         if react[storyId] != next { react[storyId] = next }
     }
 
+    /// My sticker reaction per story on this phone, so a second tap knows what it replaces.
+    @ObservationIgnored private var myReact: [String: String] = [:]
+
+    /// A reaction sticker tap shows in its number AT ONCE (owner 2026-12-04, "badge not appearing
+    /// realtime"): the server's count lands seconds later, after its trigger. One reaction per
+    /// viewer, so a new emoji takes one from the one it replaces. The next server number wins.
+    func bumpReact(_ storyId: String, emoji: String, previous: String?) {
+        let old = myReact[storyId] ?? previous
+        guard old != emoji else { return }
+        var d = react[storyId] ?? [:]
+        if let old, let n = d[old] { d[old] = n > 1 ? n - 1 : nil }
+        d[emoji, default: 0] += 1
+        myReact[storyId] = emoji
+        react[storyId] = d
+    }
+
     nonisolated static func parseReact(_ raw: Any?) -> [String: Int] {
         guard let d = raw as? [String: Any] else { return [:] }
         var out: [String: Int] = [:]

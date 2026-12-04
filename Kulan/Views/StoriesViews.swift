@@ -2438,6 +2438,10 @@ struct StoryViewer: View {
             if story.authorUid != AuthService.shared.uid, StoryPrefs.viewReceiptsOn {
                 StoryPrefs.setStoryLiked(id, emoji == "❤️")
             }
+            if story.authorUid != AuthService.shared.uid, StoryPrefs.viewReceiptsOn {
+                ChannelStoryCounts.shared.bumpReact(id, emoji: emoji,
+                                                    previous: StoryPrefs.isStoryLiked(id) ? "❤️" : nil)
+            }
             Task { await StoriesService.shared.setStoryReaction(story, emoji: emoji) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .init("storyRepostTapped"))) { note in
