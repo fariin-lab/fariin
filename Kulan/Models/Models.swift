@@ -3216,7 +3216,10 @@ extension Message {
 // notice instead of the raw marker text. When you add a NEW feature marker, add its prefix to
 // `knownFeatureMarkers` so THIS version keeps rendering it normally.
 extension Message {
-    static let knownFeatureMarkers: [String] = [contactMarker, locationMarker, pinMarker, pollMarker, liveMarker]
+    /// A sticker's text for builds older than stickers (`StickerSend.oldBuildMarker`). Known here: a
+    /// preview or quote that still sees it says "Sticker" (owner 2026-12-04).
+    static let stickerMarker = "fariin-sticker:"
+    static let knownFeatureMarkers: [String] = [contactMarker, locationMarker, pinMarker, pollMarker, liveMarker, stickerMarker]
 
     /// True when the text uses the reserved fariin-feature namespace with a feature this build doesn't
     /// know — i.e. it was sent by a newer app version. Matched strictly (`^fariin-<name>:`) so ordinary
@@ -3245,6 +3248,7 @@ extension Message {
         if liveCard != nil { return "Live location" }
         if let p = poll { return "📊 \(p.question)" }
         if pinNotice != nil { return "Pinned a message" }
+        if text.hasPrefix(Message.stickerMarker) { return StickerSend.label(emoji: stickerEmoji) }
         if isUnsupportedFeature { return "Message from a newer version" }
         if isFeatureMarker { return "Message" }   // malformed known marker → never leak the raw payload
         return text

@@ -6302,6 +6302,13 @@ struct ChatRow: View, Equatable {
             previewRow("pin.fill", lastSenderPrefix + "Pinned a message")
         } else if decodedLast.hasPrefix(Message.pollMarker) {
             previewRow("chart.bar.fill", lastSenderPrefix + "Poll")
+        } else if decodedLast.hasPrefix(Message.stickerMarker) {
+            // ⛔ OWNER 2026-12-04: a sticker I made (a video sticker in a channel) carries the old-build
+            // marker in its text, and the channel's preview line is that text. This build knows
+            // stickers: "Sticker", never "Message from a newer version".
+            senderStyled(lastSenderPrefix + StickerSend.label(emoji: nil), tint: .secondary, emoji: [])
+                .font(.subheadline)
+                .foregroundStyle(.secondary).lineLimit(2)
         } else if decodedLast.range(of: Message.featureMarkerPattern, options: .regularExpression) != nil {
             // A newer-version feature this build doesn't recognize → never show the raw marker.
             previewRow("arrow.up.circle.fill", "Message from a newer version")
