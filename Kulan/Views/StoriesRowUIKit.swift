@@ -1641,6 +1641,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             _ = service.uploadError
             _ = doorState.activeAuthorUid
             _ = doorState.restoreRowToUid
+            // Show Stories from any page (owner 2026-12-03): the person is back on the row at once.
+            _ = StoryHiddenState.shared.tick
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -2218,6 +2220,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
         a.addAction(UIAlertAction(title: "Hide Stories", style: .destructive) { [weak self] _ in
             StoryPrefs.setHidden(g.authorUid, true)
             self?.prefsChanged()
+            // The News page's ••• menu shows "Hidden Stories" from the first hide (owner 2026-12-03).
+            StoryHiddenState.shared.bump()
         })
         a.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         presenter?.present(a, animated: true)
