@@ -8095,7 +8095,7 @@ struct ThreadView: View {
         // "never edit a forwarded message". Its words are somebody else's; the copy is mine to
         // send or delete, not to rewrite. (A forward back into its own chat is a plain message,
         // `ChatService.isForward`, and stays editable like any other of mine.)
-        m.authorId == me && !m.forwarded && !iAmMuted && !m.deleted && !m.isAudio && !m.isCall && !m.isSystem
+        return m.authorId == me && !m.forwarded && !iAmMuted && !m.deleted && !m.isAudio && !m.isCall && !m.isSystem
             && channelArticle(m) == nil   // an article is edited in its own editor ("Edit article"), never as text
             && !m.isFeatureMarker && !m.viewOnce && m.sendState == nil
             // A photo, video, album or file with NO caption is editable too (owner 2026-11-15: a
