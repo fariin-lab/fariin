@@ -446,7 +446,7 @@ struct StoryStickerSheet: View {
                 actionPill("link", "Link", .blue) { route.append(.link) }.newBadgeCorner("storyStickers.link")
                 actionPill("clock", "Time", .orange) { close(); onTime() }.newBadgeCorner("storyStickers.time")
                 actionPill("photo.on.rectangle.angled", "Photo", .pink) { close(); onPhoto() }.newBadgeCorner("storyStickers.photo")
-                reactionButton.newBadgeCorner("storyStickers.reaction")
+                if AppFeature.on(.storyReactionStickers) { reactionButton.newBadgeCorner("storyStickers.reaction") }
                 weatherPill.newBadgeCorner("storyStickers.weather")
             }
         }

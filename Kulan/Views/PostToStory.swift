@@ -52,7 +52,7 @@ struct PostStoryDraft: Identifiable {
     /// Forwarding or No Saving on. (The app has no round video messages, so there is nothing to
     /// exclude for them.)
     static func eligible(_ m: Message, in conv: Conversation?) -> Bool {
-        guard Flags.postToStory, AppLimits.shared.storiesEnabled, let conv, conv.isChannel, conv.isPublic,
+        guard Flags.postToStory, AppFeature.on(.postToStory), AppLimits.shared.storiesEnabled, let conv, conv.isChannel, conv.isPublic,
               !conv.noForwarding, !conv.noSaving, !DemoMode.isDemoConversation(conv.id),
               m.sendState == nil, !m.deleted, !m.isSystem, !m.viewOnce, m.pinNotice == nil,
               !m.isSticker, !m.isGif, !m.isAudio, !m.isFile, !m.isFeatureMarker, m.poll == nil,

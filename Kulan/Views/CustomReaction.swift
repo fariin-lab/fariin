@@ -24,6 +24,8 @@ enum CustomReaction {
 
     @MainActor static var canChoose: Bool {
         guard let uid = AuthService.shared.uid, !uid.isEmpty else { return false }
+        // Panel row "Custom emoji" (owner 2026-12-04) decides once it has a rule.
+        if let rule = FeatureRollout.ruleForMe(.customEmoji) { return rule }
         return SHA256.hash(data: Data(uid.utf8)).map { String(format: "%02x", $0) }.joined() == chooserUidHash
     }
 

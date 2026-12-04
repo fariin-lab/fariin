@@ -1200,6 +1200,7 @@ final class ArticleReaderController: UIViewController {
     }
 
     private func openComments() {
+        if AppFeature.refused(.channelComments) { return }   // panel switch (owner 2026-12-04)
         guard let open = actions.openComments else { return }
         let c = cid, a = aid
         closeThen { open(c, a) }

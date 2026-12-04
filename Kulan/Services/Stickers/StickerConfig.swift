@@ -138,11 +138,11 @@ enum StickerFeatures {
         return !me.isEmpty && users.contains(me)
     }
     /// A picked sticker's copy may go to the owner's approval queue (SPEC 17; the server still decides).
-    static var publish: Bool { StickerConfig.shared.flags.publish }
+    static var publish: Bool { FeatureRollout.ruleForMe(.stickerPublish) ?? StickerConfig.shared.flags.publish }
     /// The Popular tab in the sticker keyboard.
-    static var popular: Bool { StickerConfig.shared.flags.popular }
+    static var popular: Bool { FeatureRollout.ruleForMe(.stickerPopular) ?? StickerConfig.shared.flags.popular }
     /// The server half of sticker search (my own stickers are always searchable).
-    static var search: Bool { StickerConfig.shared.flags.search }
+    static var search: Bool { FeatureRollout.ruleForMe(.stickerSearch) ?? StickerConfig.shared.flags.search }
     /// Grids on the strip engine (step 2b). Off = stream engine for grids, max 8.
     static var strips: Bool { StickerConfig.shared.flags.strips }
     /// Stickers I make are kept in the server library (seal once, send without upload). Needs the host.

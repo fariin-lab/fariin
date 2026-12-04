@@ -2042,7 +2042,7 @@ struct StoryViewer: View {
                     let locked: String? = g.isMine ? nil
                         : (OfficialChannel.isOfficial(g.authorUid) || !canMessage) ? Self.replyLocked : nil
                     // A repost cannot be reposted again (owner, 2026-10-12: "Ali reposts Abdi, Ahmed cannot repost that, but can repost Ali's own story"). Share and Copy Link are unchanged.
-                    let canRepost = canPassOn && s.repostOf == nil
+                    let canRepost = canPassOn && s.repostOf == nil && AppFeature.on(.storyReposts)   // panel switch (owner 2026-12-04)
                     // My own story's Share entry: Everyone, or a public group's story (owner 2026-10-25).
                     let isPublic = (s.audienceLabel == "everyone" && !s.oneTime) || (s.groupId != nil && canPassOn)
                     // Fariin's own button (owner 2026-10-16: "Learn more" set in the admin panel)

@@ -5510,7 +5510,7 @@ struct ThreadView: View {
                 })
             }
             // Quote a channel post into a chat of mine, with my words (owner 2026-11-06).
-            if conversation?.isChannel == true, !m.isSystem, m.pinNotice == nil, conversation?.quotesOff != true {   // never a service line ("You pinned …")
+            if AppFeature.on(.quotes), conversation?.isChannel == true, !m.isSystem, m.pinNotice == nil, conversation?.quotesOff != true {   // never a service line ("You pinned …")
                 items.append(UIAction(title: "Quote", image: UIImage(named: "ic_quote")) { _ in
                     forwardIsQuote = true
                     forwardTarget = m
@@ -5771,7 +5771,7 @@ struct ThreadView: View {
             }
             // Quote a channel post into a chat of mine, with my words (owner 2026-11-06).
             // Not when the channel turned Quotes off, (the server refuses it too).
-            if conversation?.isChannel == true, !m.isSystem, m.pinNotice == nil,   // never a service line ("You pinned …")
+            if AppFeature.on(.quotes), conversation?.isChannel == true, !m.isSystem, m.pinNotice == nil,   // never a service line ("You pinned …")
                conversation?.quotesOff != true {   // off means off, for its admins too (owner 2026-11-07)
                 out.append(CMAction(title: "Quote", icon: "ic_quote", badge: "chatMenu.quote") {
                     guard let live = repo.items.first(where: { $0.id == m.id }), canForward(live) else {
@@ -6102,6 +6102,7 @@ struct ThreadView: View {
     }
 
     private func openReplies(_ ref: MessageRef) {
+        if AppFeature.refused(.channelComments) { return }   // panel switch (owner 2026-12-04)
         if repliesClosing || quotesFor != nil {
             repliesQueued = ref
             if quotesFor != nil { closeReplies() }
@@ -6316,7 +6317,7 @@ struct ThreadView: View {
     /// the reference app does. A post with no link (a demo chat) still forwards as before.
     @ViewBuilder private func postShareSheet(_ m: Message) -> some View {
         if let link = postLink(m) {
-            SendContactSheet(contactText: link, sourceCid: cid, postQuote: postQuoteMaker(m),
+            SendContactSheet(contactText: link, sourceCid: cid, postQuote: AppFeature.on(.quotes) ? postQuoteMaker(m) : nil,
                              repostToStory: repostToStoryAction(m),
                              onSent: { showJumpToast($0) })
         } else {
@@ -6329,7 +6330,7 @@ struct ThreadView: View {
     /// a story (`PostToStory.eligible`). The sheet closes itself; the card is built here and the
     /// story editor opens on it (`presentStoryDraft`).
     private func repostToStoryAction(_ m: Message) -> (() -> Void)? {
-        guard let conv = conversation, PostToStory.eligible(m, in: conv) else { return nil }
+        guard AppFeature.on(.postToStory), let conv = conversation, PostToStory.eligible(m, in: conv) else { return nil }
         return {
             PostToStory.start(m, in: conv, toast: { showJumpToast($0) }, ready: { presentStoryDraft($0) })
         }
@@ -8089,6 +8090,7 @@ struct ThreadView: View {
     }
 
     private func canEdit(_ m: Message) -> Bool {
+        guard AppFeature.on(.editMessages) else { return false }   // panel switch (owner 2026-12-04)
         // ⛔ NEVER A FORWARDED MESSAGE — owner, 2026-09-29, Edit offered on a forwarded Fariin post:
         // "never edit a forwarded message". Its words are somebody else's; the copy is mine to
         // send or delete, not to rewrite. (A forward back into its own chat is a plain message,
@@ -9243,8 +9245,8 @@ struct ThreadView: View {
                     attachTile("ic_file_tile", "Files", badge: "attach.files") {
                         if !sendHeldBack(.sendFiles, .files) { attachFiles = true }
                     }
-                    attachTile("ic_location", "Location", badge: "attach.location") { if !sendHeldBack(nil, .location) { attachLocation = true } }
-                    if isGroup { attachTile("ic_poll_tile", "Poll", badge: "attach.poll") { if !sendHeldBack(.sendPolls, .polls) { showPollComposer = true } } }
+                    if AppFeature.on(.location) { attachTile("ic_location", "Location", badge: "attach.location") { if !sendHeldBack(nil, .location) { attachLocation = true } } }
+                    if isGroup, AppFeature.on(.polls) { attachTile("ic_poll_tile", "Poll", badge: "attach.poll") { if !sendHeldBack(.sendPolls, .polls) { showPollComposer = true } } }
                     // Write an article (2026-12-01, SPEC 4.3.2): channel admins only. Opens once the
                     // sheet is down, like the other tiles.
                     if showsArticleTile {
@@ -9466,6 +9468,7 @@ struct ThreadView: View {
     /// Live location (2026-11-13): the card message (a marker that never changes), then this phone
     /// starts writing its position to conversations/{cid}/live/{me} until the end.
     private func startLiveShare(minutes: Int, note: String?, here: CLLocation) {
+        if AppFeature.refused(.location) { return }   // panel switch (owner 2026-12-04)
         let until = Date().addingTimeInterval(TimeInterval(minutes * 60))
         nativeScrollTarget = "BOTTOM"
         sendMarker(Message.liveMarkerText(lat: here.coordinate.latitude, lon: here.coordinate.longitude,
@@ -9475,6 +9478,7 @@ struct ThreadView: View {
     }
 
     private func sendLocationShare(lat: Double, lon: Double, label: String?) {
+        if AppFeature.refused(.location) { return }   // panel switch (owner 2026-12-04)
         nativeScrollTarget = "BOTTOM"
         // 2026-09-24 decision D-composer-1: the optimistic row exists (sendMarker), so the glide fires
         // like any text send, and an offline location is queued and shown as failed.
@@ -12714,6 +12718,8 @@ struct ThreadView: View {
     /// (message deleted meanwhile, server said no) used to vanish with nothing said. Same brief toast
     /// the forward and jump paths use.
     private func sendReaction(messageId: String, emoji: String?, toAuthor: String) {
+        // Panel switch "Message reactions" (owner 2026-12-04): taking mine back is always allowed.
+        if emoji != nil, AppFeature.refused(.reactions) { return }
         MessageRowCell.ReactDiag.tap(messageId, "chat \(emoji == nil ? "off" : "on")")
         if emoji != nil { ReactionFlight.markLocal() }   // the landing animation is for picks made here
         if conversation?.isChannel == true { sendChannelReaction(messageId, emoji); return }
@@ -14738,6 +14744,7 @@ struct ThreadView: View {
         a.schedulePost = {
             // Owner 2026-11-28: Hold Send > Schedule Message, every chat type: the picker, then
             // `scheduleComposerText` (the old channel Schedule Post path is no longer reached).
+            if AppFeature.refused(.scheduledMessages) { return }
             inputFocused = false
             showSchedulePost = true
         }
@@ -14979,6 +14986,7 @@ struct ThreadView: View {
         // 2026-09-24 feature-audit: a member an admin restricted from voice messages cannot start one.
         // The server refuses the send (`sendVoice`), so the whole recording was futile, then a red mark.
         if sendHeldBack(.sendVoice, .voice) { return }   // owner 2026-10-18 / 2026-10-19
+        if AppFeature.refused(.voiceMessages) { return }   // panel switch (owner 2026-12-04)
         // Permission already DENIED: don't flip into the recording UI (nothing would be captured —
         // the bar ran with a frozen 0:00). Point the user at Settings instead. A first-ever hold
         // (undetermined) still falls through to requestAndStart(), which shows the system prompt.

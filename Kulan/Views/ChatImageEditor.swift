@@ -773,7 +773,7 @@ struct ChatImageEditor: View {
                     .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
                             .padding(.vertical, 9)   // vertical centering for a single line
                     }
-                    if allowViewOnce {
+                    if allowViewOnce, AppFeature.on(.viewOnce) {
                     Button {
                         viewOnce.toggle()
                         if viewOnce { caption = ""; captionFocused = false; scratchCover = nil }

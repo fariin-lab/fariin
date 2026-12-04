@@ -646,7 +646,10 @@ final class ChatComposerView: UIView {
         waveform.onSeek = { [weak self] pct in self?.actions.seekPreview(pct) }
         totalLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
         totalLabel.textColor = .secondaryLabel
-        onceButton.addAction(UIAction { [weak self] _ in self?.actions.toggleVoiceOnce() }, for: .touchUpInside)
+        onceButton.addAction(UIAction { [weak self] _ in
+            if AppFeature.refused(.viewOnce) { return }   // panel switch (owner 2026-12-04)
+            self?.actions.toggleVoiceOnce()
+        }, for: .touchUpInside)
         // 2026-10-15 redesign: X · live waveform · ① · send while recording; X · play · waveform ·
         // time · ① · send while paused. The mic and "Cancel" words of the old locked bar go.
         // ⛔ THE TIMER STAYS — owner 2026-10-16: locked recording showed no minutes. It sits between
@@ -1274,11 +1277,13 @@ final class ChatComposerView: UIView {
                 // you added Send When Online and Send Without Sound, remove them"). Those two rows are
                 // gone; `online` is no longer read here.
                 _ = online
-                var rows: [UIMenuElement] = [
-                    UIAction(title: "Schedule Message", image: UIImage(named: "ic_schedule")?.withRenderingMode(.alwaysTemplate)) { [weak self] _ in
+                var rows: [UIMenuElement] = []
+                // Panel switch "Scheduled messages" (owner 2026-12-04).
+                if AppFeature.on(.scheduledMessages) {
+                    rows.append(UIAction(title: "Schedule Message", image: UIImage(named: "ic_schedule")?.withRenderingMode(.alwaysTemplate)) { [weak self] _ in
                         self?.actions.schedulePost()
-                    },
-                ]
+                    })
+                }
                 switch fx {
                 case .on:
                     rows.append(UIMenu(title: "Send with Effect", image: UIImage(named: "ic_send_effect") ?? UIImage(systemName: "sparkles"),
@@ -1296,7 +1301,7 @@ final class ChatComposerView: UIView {
                 case .none:
                     break
                 }
-                sendButton.menu = UIMenu(children: rows)
+                sendButton.menu = rows.isEmpty ? nil : UIMenu(children: rows)
             case .effects:
                 sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.menu.map { effect in
                     UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in

@@ -53,7 +53,7 @@ struct VideoApprovalView: View {
     /// Remote flag `viewOnceVideo` (default off): no toggle, and so never a view-once clip, until
     /// Android plays a view-once video as view-once.
     private var offersViewOnce: Bool {
-        onSendViewOnce != nil && onSendMulti == nil && ConfigClient.bool(ConfigClient.K.viewOnceVideo)
+        onSendViewOnce != nil && onSendMulti == nil && ConfigClient.bool(ConfigClient.K.viewOnceVideo) && AppFeature.on(.viewOnce)
     }
     // false when presented OVER the media sheet: the caller closes the sheet (whole stack, one motion);
     // self-dismissing first flashed the sheet for a beat before it closed.

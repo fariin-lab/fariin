@@ -444,7 +444,7 @@ struct AttachRecentsStrip: View {
                 // View Once: the "1" toggle inside the caption field, for a single photo.
                 // When on, the photo self-destructs after the recipient opens it once — and the caption is
                 // cleared + disabled.
-                if canViewOnce {
+                if canViewOnce, AppFeature.on(.viewOnce) {
                     Button {
                         viewOnce.toggle()
                         if viewOnce { caption = ""; captionFocused = false }

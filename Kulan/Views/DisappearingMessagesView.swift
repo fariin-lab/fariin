@@ -87,7 +87,11 @@ struct DisappearingMessagesView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { onApply(selected); dismiss() } label: {
+                    Button {
+                        // Panel switch "Auto-delete" (owner 2026-12-04): turning it OFF is always allowed.
+                        if selected != 0, AppFeature.refused(.autoDelete) { return }
+                        onApply(selected); dismiss()
+                    } label: {
                         Image(systemName: "checkmark").font(.headline).foregroundStyle(Color.fariinAction)
                     }
                 }

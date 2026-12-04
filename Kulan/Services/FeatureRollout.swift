@@ -37,6 +37,24 @@ enum FeatureKey: String, CaseIterable {
     case stickerPhoto
     /// Making video stickers (owner 2026-12-04). No rule = the older `config/stickers` switch decides.
     case stickerVideo
+    // ⛔ OWNER 2026-12-04 ("I want to control all"): every feature the app had without a panel switch.
+    // `AppFeature.on` reads them: no rule = on (they were all on before the switch existed).
+    case voiceMessages, polls, quotes, scheduledMessages, location, viewOnce, autoDelete
+    case editMessages, reactions, customEmoji, storyReposts, postToStory, storyReactionStickers
+    case stickerPopular, stickerPublish, stickerSearch, channelComments, calls
+}
+
+/// The one question every door asks (owner 2026-12-04). The server refuses too where it can.
+enum AppFeature {
+    /// No panel rule = on.
+    static func on(_ key: FeatureKey) -> Bool { FeatureRollout.ruleForMe(key) ?? true }
+    static let offWords = "This isn't available right now."
+    /// True (and says so) when `key` is off for me: the caller stops.
+    @MainActor @discardableResult static func refused(_ key: FeatureKey) -> Bool {
+        guard !on(key) else { return false }
+        ToastNotice.show(offWords)
+        return true
+    }
 }
 
 /// One feature's rule, as the panel wrote it. Anything unexpected reads as the closed choice.
