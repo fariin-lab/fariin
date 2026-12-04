@@ -4287,8 +4287,10 @@ struct StoryEditorView: View {
         drawingOnTop = false
         var s = StickerOverlay(image: img, center: canvasCentre, baseWidth: side)
         s.reaction = recipe
-        s.minScale = 0.59
-        s.maxScale = 1.77
+        // Owner 2026-12-04 ("can't make it small or big"): 0.59-1.77 hardly moved. A quarter of
+        // the screen at rest, down to about an eighth and up to about two thirds.
+        s.minScale = 0.5
+        s.maxScale = 2.6
         // It pops in (the reference app's insert: 0 -> 1.1 -> 1 in 0.35s, fading in over 0.2s), and
         // the emoji row follows 0.2s after the sticker lands. See `StickerOverlayView.popIn`.
         StickerOverlayView.popIn.insert(s.id)
@@ -5531,6 +5533,14 @@ struct StickerOverlay: Identifiable, Equatable {
     var minScale: CGFloat = 0.3
     var maxScale: CGFloat = .greatestFiniteMagnitude
     func clampedScale(_ s: CGFloat) -> CGFloat { min(maxScale, max(minScale, s)) }
+    /// While the fingers are down: inside the limits as asked; past them it keeps giving, a
+    /// quarter as fast, so the pinch never feels stuck (the release springs to `clampedScale`).
+    func rubberScale(_ s: CGFloat) -> CGFloat {
+        guard maxScale < .greatestFiniteMagnitude else { return max(minScale, s) }
+        if s > maxScale { return maxScale + (s - maxScale) * 0.25 }
+        if s < minScale { return minScale - (minScale - s) * 0.25 }
+        return s
+    }
 
     var drawnSize: CGSize {
         let s = image.size
@@ -5867,7 +5877,7 @@ struct StickerOverlayView: View {
             // to. See `StoryOverlayTouch.pad`.
             .padding(StoryOverlayTouch.pad)
             .contentShape(Rectangle())
-            .scaleEffect(sticker.clampedScale(sticker.scale * gScale) * tapBounce * insertScale)
+            .scaleEffect(sticker.rubberScale(sticker.scale * gScale) * tapBounce * insertScale)
             .rotationEffect(sticker.rotation + gRot)
             .position(liveCenter)
             .opacity(insertOpacity)
@@ -5935,7 +5945,12 @@ struct StickerOverlayView: View {
             }
         let mag = MagnifyGesture()
             .updating($gScale) { v, s, _ in s = v.magnification }
-            .onEnded { v in sticker.scale = sticker.clampedScale(sticker.scale * v.magnification) }
+            .onEnded { v in
+                // Past a limit it gave a little under the fingers; on release it springs back.
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                    sticker.scale = sticker.clampedScale(sticker.scale * v.magnification)
+                }
+            }
         let rot = RotateGesture()
             .updating($gRot) { v, s, _ in s = v.rotation }
             .onEnded { v in sticker.rotation += v.rotation }
