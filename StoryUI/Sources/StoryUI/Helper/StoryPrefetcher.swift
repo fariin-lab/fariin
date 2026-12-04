@@ -165,6 +165,10 @@ public enum StoryPrefetcher {
             // that warm moves to the front of the line now instead of queueing behind the others.
             if stories[index].config.mediaType == .video, let current = URL(string: stories[index].mediaURL) {
                 StoryVideoStream.expedite(current)
+                // And its WHOLE download, started as a guess when it was the next one along, is now
+                // the clip being waited on (owner 2026-12-04, the second video frozen): first in line.
+                lock.lock(); let whole = running[wholeKey(stories[index].mediaURL)]?.task; lock.unlock()
+                whole?.priority = URLSessionTask.highPriority
             }
             // ⛔ THE VERY NEXT CLIP, WHOLE — see `warmWhole`. The prefix warm below still runs for it,
             // so a tap that beats the whole download still finds its opening.

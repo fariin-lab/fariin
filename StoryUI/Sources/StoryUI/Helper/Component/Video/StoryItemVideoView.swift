@@ -408,12 +408,20 @@ final class StoryItemVideoView: UIView {
     /// the page being looked at (`onScreen`), whose swap would show (a held, never-played clip).
     func adoptWholeFileWhileWaiting() {
         let whole = storyURL.flatMap { CacheManager.cachedFileIfUsable(for: $0) }
-        guard mode == .pause, prepared, !onScreen, player != nil, streamedAsset != nil, !didBeginPlayback,
+        // ⛔ ALSO THE CLIP ON SCREEN THAT HAS NOT MOVED YET — owner 2026-12-04: two videos in one
+        // story, tap to the second, it sat frozen for seconds. The second clip of the SAME person is
+        // never prepared ahead (only the neighbouring people are), so a tap before its whole download
+        // finished built it on the stream, which AVPlayer holds for 1.5-10 s (measured, see
+        // `StoryPrefetcher.startWhole`). Its whole file landing now moves it onto the file at once.
+        // Only while it is still at its very start: a clip already moving is never restarted.
+        let stuckOnScreen = onScreen && currentSecond < 0.3
+        guard (mode == .pause && prepared && !onScreen && !didBeginPlayback) || stuckOnScreen,
+              player != nil, streamedAsset != nil,
               !StoryPager.personTurnActive, let file = whole else {
             trace("whole file not adopted: mode=\(mode) prepared=\(prepared) onScreen=\(onScreen) player=\(player != nil) streamed=\(streamedAsset != nil) began=\(didBeginPlayback) turn=\(StoryPager.personTurnActive) file=\(whole != nil)")
             return
         }
-        trace("prepared: whole file arrived, rebuilt on it out of sight")
+        trace(onScreen ? "on screen: whole file arrived before the clip moved, rebuilt on it" : "prepared: whole file arrived, rebuilt on it out of sight")
         teardownPlayer()
         localFile = file
         initializeVideoIfReady()
