@@ -31,6 +31,8 @@ struct OfficialChatView: View {
     @State private var wasSelecting = false
     @State private var selectedIds = Set<String>()
     @State private var forwarding: [Message]?
+    /// The side share button opened it (the Share with sheet), not Forward in a menu.
+    @State private var forwardAsShare = false
     @State private var morePickerId: String?
     @State private var reactorsFor: String?   // my chip tapped → the reactions list
     @State private var pendingDelete: [String]?
@@ -192,8 +194,16 @@ struct OfficialChatView: View {
                                            onTap: { if !selecting { showInfo = true } }))
             .sheet(item: Binding(get: { forwarding.map(ForwardBatch.init) },
                                  set: { if $0 == nil { forwarding = nil } })) { batch in
-                ForwardPicker(messages: batch.messages, sourceCid: OfficialChannel.cid,
-                              onSent: { endSelection() })
+                // Owner 2026-12-04: the round share button beside a post opens the Share with sheet
+                // (half height, as a channel post's does), not the full forward page. Same sheet slot:
+                // no new modifier on this chain.
+                if forwardAsShare, batch.messages.count == 1 {
+                    SendContactSheet(contactText: "", forwardMessages: batch.messages,
+                                     sourceCid: OfficialChannel.cid, onSent: { ToastNotice.show($0) })
+                } else {
+                    ForwardPicker(messages: batch.messages, sourceCid: OfficialChannel.cid,
+                                  onSent: { endSelection() })
+                }
             }
             .sheet(item: Binding(get: { morePickerId.map(ZoomTarget.init) },
                                  set: { morePickerId = $0?.url })) { target in
@@ -277,7 +287,7 @@ struct OfficialChatView: View {
                     myReaction: store.state.reactions[a.id],
                     menuId: a.id,
                     onReactionTap: { reactorsFor = a.id },
-                    onForward: selecting ? nil : { forwarding = [forwardable(a)] },
+                    onForward: selecting ? nil : { forwardAsShare = true; forwarding = [forwardable(a)] },
                     searchTerm: searching ? searchQuery.trimmingCharacters(in: .whitespaces) : ""
                 )
                 .padding(.horizontal, 16)
@@ -383,7 +393,7 @@ struct OfficialChatView: View {
         guard !selecting, let a = store.visible.first(where: { $0.id == id }) else { return [] }
         return [
             CMAction(title: "Copy", icon: "doc.on.doc") { UIPasteboard.general.string = plainText(a) },
-            CMAction(title: "Forward", icon: "arrowshape.turn.up.right") { forwarding = [forwardable(a)] },
+            CMAction(title: "Forward", icon: "arrowshape.turn.up.right") { forwardAsShare = false; forwarding = [forwardable(a)] },
             CMAction(title: "Select", icon: "checkmark.circle") { startSelection(with: id) },
             CMAction(title: "Delete", icon: "trash", destructive: true) { pendingDelete = [id] },
         ]
@@ -423,7 +433,7 @@ struct OfficialChatView: View {
                          deleteEnabled: !liveSelection.isEmpty,
                          forwardEnabled: !liveSelection.isEmpty,
                          onDelete: { pendingDelete = liveSelection.map(\.id) },
-                         onForward: { forwarding = liveSelection.map(forwardable) })
+                         onForward: { forwardAsShare = false; forwarding = liveSelection.map(forwardable) })
             .frame(height: 44)
             .background { barGlassReporter() }
             .padding(.horizontal, 16)
@@ -1138,7 +1148,9 @@ struct AnnouncementRow: View {
     }
 
     private var postRow: some View {
-        HStack(alignment: .center, spacing: 14) {
+        // Owner 2026-12-04: the share button sits at the post's bottom, by its last line and time
+        // (as a channel post's does), not halfway down a long post.
+        HStack(alignment: .bottom, spacing: 14) {
             post
             if let onForward {
                 Button(action: onForward) {
