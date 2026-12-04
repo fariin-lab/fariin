@@ -2629,8 +2629,12 @@ enum NewsListRow: Hashable {
                     // pass (owner video, build 1304). Fly the Full-size face; when it is not in memory
                     // yet, the small one flies and the sharp one takes its place as it lands.
                     let big = NewsChannelFace.cachedFace(p.channel, side: mx.avatar)
-                    let box = f.fly(big ?? img, from: o.frame, to: to, fill: true, alpha: (from: 1, to: first ? 1 : 0),
-                                    corner: (from: o.frame.width * 0.3, to: mx.avatar * 0.3))   // ~ the channel squircle
+                    // The face on screen is the squircle drawn at 0.94 of its box (AvatarShape), so the
+                    // flight runs between those visible sizes: filling the whole box it read as a size
+                    // up (owner, build 20: "46 then in seconds 44").
+                    let fromV = Self.squircleVisible(o.frame), toV = Self.squircleVisible(to)
+                    let box = f.fly(big ?? img, from: fromV, to: toV, fill: true, alpha: (from: 1, to: first ? 1 : 0),
+                                    corner: (from: fromV.width * 0.3, to: toV.width * 0.3))   // ~ the channel squircle
                     if big == nil, let flyer = box?.subviews.first as? UIImageView {
                         let ch = p.channel, side = mx.avatar
                         Task { @MainActor [weak flyer] in
@@ -2647,8 +2651,9 @@ enum NewsListRow: Hashable {
                 let from = a.frame.offsetBy(dx: 0, dy: shift)
                 let to = NewsMorphRender.frame(of: av, in: t.cell)
                 let first = usedHeads.insert(head).inserted
-                if f.fly(a.image ?? av.image, from: from, to: to, fill: true, alpha: (from: first ? 1 : 0, to: 1),
-                         corner: (from: mx.avatar * 0.3, to: to.width * 0.3)) != nil {   // ~ the channel squircle
+                let fromV = Self.squircleVisible(from), toV = Self.squircleVisible(to)
+                if f.fly(a.image ?? av.image, from: fromV, to: toV, fill: true, alpha: (from: first ? 1 : 0, to: 1),
+                         corner: (from: fromV.width * 0.3, to: toV.width * 0.3)) != nil {   // ~ the channel squircle
                     hide.append(av)
                 }
             }
@@ -2716,6 +2721,12 @@ enum NewsListRow: Hashable {
     private func runHead(of item: Int) -> String? {
         guard let r = runs.first(where: { $0.contains(item) }), r.lowerBound < ids.count else { return nil }
         return ids[r.lowerBound]
+    }
+
+    /// The part of an avatar box the channel squircle covers (`SquircleShape.scale` of it, centred).
+    static func squircleVisible(_ r: CGRect) -> CGRect {
+        let k = (1 - SquircleShape.scale) / 2
+        return r.insetBy(dx: r.width * k, dy: r.height * k)
     }
 
     /// Where the list places a run's floating avatar now (content coordinates).
