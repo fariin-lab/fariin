@@ -3419,6 +3419,7 @@ enum ChatService {
     static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil,
                          caption: String = "", songTitle: String? = nil, songArtist: String? = nil, replyTo: ReplyRef? = nil,
                          capture: ScheduleCapture? = nil) async throws {
+        if AppFeature.refusedAnywhere(.files) { throw AppFeature.Off() }   // panel switch (owner 2026-12-04)
         if !forwarded { RecentTags.recordSoon(caption) }   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): with `capture` the whole file is uploaded first and
         // the finished message (with its fileUrl) goes to `capture`, not the chat.
@@ -3781,6 +3782,7 @@ enum ChatService {
     /// (`quoteWire`, its card's copy where messages go in the clear, the hidden-text choice).
     static func sendGif(cid: String, url: String, width: Double, height: Double, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
                         caption: String = "", quote: String? = nil, capture: ScheduleCapture? = nil) async throws {
+        if AppFeature.refusedAnywhere(.gifs) { throw AppFeature.Off() }   // panel switch (owner 2026-12-04)
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         var captionCipher = ""
@@ -6166,11 +6168,13 @@ enum ChatService {
 
     /// Pin (or clear, with nil) a message in a conversation — shared by both members.
     static func setPinnedMessage(_ cid: String, _ messageId: String?) async {
+        if messageId != nil, AppFeature.refusedAnywhere(.pinMessages) { return }   // panel switch (owner 2026-12-04)
         try? await db.collection("conversations").document(cid)
             .setData(["pinnedMessageId": messageId ?? ""], merge: true)
     }
     /// Up to 5 pinned messages (array). Add/remove individually.
     static func addPinnedMessage(_ cid: String, _ messageId: String) async {
+        if AppFeature.refusedAnywhere(.pinMessages) { return }   // panel switch (owner 2026-12-04)
         try? await db.collection("conversations").document(cid)
             .setData(["pinnedMessageIds": FieldValue.arrayUnion([messageId])], merge: true)
     }

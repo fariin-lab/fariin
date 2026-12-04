@@ -246,6 +246,7 @@ import FirebaseFirestore
     func give(to other: String, completion: (((any Error)?) -> Void)? = nil) {
         guard !uid.isEmpty, other != uid, !other.isEmpty, !GlowDemo.isDemoPerson(other),
               !glowing.contains(other) else { completion?(nil); return }
+        if AppFeature.refused(.glow) { completion?(AppFeature.Off()); return }   // panel switch (owner 2026-12-04)
         let forUid = uid
         glowing.insert(other)
         db.collection("glows").document("\(forUid)_\(other)").setData([

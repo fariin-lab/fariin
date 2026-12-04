@@ -42,6 +42,10 @@ enum FeatureKey: String, CaseIterable {
     case voiceMessages, polls, quotes, scheduledMessages, location, viewOnce, autoDelete
     case editMessages, reactions, customEmoji, storyReposts, postToStory, storyReactionStickers
     case stickerPopular, stickerPublish, stickerSearch, channelComments, calls
+    // The second batch (owner 2026-12-04, "add Controls for ALL").
+    case createGroup, createChannel, gifs, files, music, forwarding, pinMessages
+    case storyLocationSticker, storyLinkSticker, storyWeatherSticker, storyPhotoSticker
+    case postStats, channelApiKey, screenShare, glow, activityFeed
 }
 
 /// The one question every door asks (owner 2026-12-04). The server refuses too where it can.
@@ -49,6 +53,14 @@ enum AppFeature {
     /// No panel rule = on.
     static func on(_ key: FeatureKey) -> Bool { FeatureRollout.ruleForMe(key) ?? true }
     static let offWords = "This isn't available right now."
+    /// Thrown by a send whose feature is off (the caller's own error path then runs).
+    struct Off: LocalizedError { var errorDescription: String? { AppFeature.offWords } }
+    /// For code off the main thread: true (and says so) when `key` is off for me.
+    static func refusedAnywhere(_ key: FeatureKey) -> Bool {
+        guard !on(key) else { return false }
+        Task { @MainActor in ToastNotice.show(offWords) }
+        return true
+    }
     /// True (and says so) when `key` is off for me: the caller stops.
     @MainActor @discardableResult static func refused(_ key: FeatureKey) -> Bool {
         guard !on(key) else { return false }

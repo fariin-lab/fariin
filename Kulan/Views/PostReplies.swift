@@ -834,6 +834,9 @@ struct ReplyEdit: Equatable {
     /// Sends a reply (`thread` nil) or an answer. Shown at once; on failure it stays with Retry.
     func send(_ text: String, thread: String?, to: (id: String, name: String)? = nil,
               me: (name: String, photo: String), clientId: String? = nil) {
+        // Panel switch "Channel comments" (owner 2026-12-04): writing only. Reading the replies and
+        // the Quotes tab stay open; the server's addReply refuses too.
+        if AppFeature.refused(.channelComments) { return }
         let id = clientId ?? UUID().uuidString
         var row = PostReply(pendingId: id, text: text, name: me.name, photoUrl: me.photo)
         row.toId = to?.id

@@ -207,7 +207,7 @@ struct GroupSettingsView: View {
                 chatSection
                 channelPostsSection
                 // owner 2026-11-10: the channel's API key, on @v / @kream as the channel's owner only.
-                if ChannelApiKey.shows(conv, me: me) {
+                if ChannelApiKey.shows(conv, me: me), AppFeature.on(.channelApiKey) {   // panel switch (owner 2026-12-04)
                     Section {
                         NavigationLink { ChannelApiKeyView(cid: cid) } label: { Text("API Key") }
                     }

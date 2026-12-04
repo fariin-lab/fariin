@@ -281,6 +281,7 @@ struct NewChannelView: View {
 
     private func create() {
         guard !creating, !trimmedName.isEmpty else { return }
+        if AppFeature.refused(.createChannel) { return }   // panel switch (owner 2026-12-04)
         guard Flags.groupCreateEnabled else { error = "Creating new channels isn't available right now."; return }
         nameFocused = false
         creating = true; error = nil

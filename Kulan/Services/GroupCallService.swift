@@ -1608,6 +1608,8 @@ final class GroupCallService: ObservableObject {
     /// once the broadcast has really started.
     func toggleScreenShare() {
         guard isActive, !cameraLocked, !shareBusy, !rejoining else { return }   // controls 7: no room to share into
+        // Panel switch "Screen sharing" (owner 2026-12-04): stopping a share is always allowed.
+        if !screenSharing, !sharePending, AppFeature.refused(.screenShare) { return }
         // Controls 3-3, 2026-10-23: only a share that really began is stopped by this tap. A session
         // still waiting on a sheet that was closed without Start used to swallow the next tap (it
         // only tore that session down, and the sheet did not open until a third tap). It is dropped

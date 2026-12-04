@@ -3422,7 +3422,7 @@ struct ChatsView: View {
             loadingMore: repo.loadingOlder || repo.loadingWholeList,
             chatOpen: !path.isEmpty,
             activity: activityRow,
-            onOpenActivity: { path.append(ActivityRoute.page) },
+            onOpenActivity: { if !AppFeature.refused(.activityFeed) { path.append(ActivityRoute.page) } },   // panel switch (owner 2026-12-04)
             // Archive and Message Requests at the top (owner 2026-11-24): their doors since the menu lost them.
             doors: listDoors,
             onOpenDoor: { kind in

@@ -477,6 +477,7 @@ struct NewGroupView: View {
 
     private func create() {
         guard !creating else { return }   // the button stays tappable-looking while it works
+        if AppFeature.refused(.createGroup) { return }   // panel switch (owner 2026-12-04)
         let name = String(groupName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Limits.groupNameChars))
         guard !name.isEmpty else { return }
         // "Create new groups" switched off from the admin panel while this page was open (owner

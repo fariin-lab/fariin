@@ -2203,6 +2203,7 @@ final class CallService: NSObject {
     /// The "..." menu's Share Screen / Stop Sharing.
     func toggleScreenShare() {
         if screenSharing { stopScreenShareByUser(); return }
+        if AppFeature.refusedAnywhere(.screenShare) { return }   // panel switch (owner 2026-12-04)
         guard state == .active, connectedDate != nil else { return }
         // Owner, 2026-10-10: one sharer at a time (the menu item is dimmed too).
         guard !remoteScreenSharing else { return }

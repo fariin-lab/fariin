@@ -442,12 +442,13 @@ struct StoryStickerSheet: View {
         // not what this row is.
         GlassEffectContainer(spacing: 4) {
             StickerFlowLayout(spacing: 10, lineSpacing: 10) {
-                actionPill("mappin.and.ellipse", "Location", .red) { route.append(.place) }.newBadgeCorner("storyStickers.location")
-                actionPill("link", "Link", .blue) { route.append(.link) }.newBadgeCorner("storyStickers.link")
+                // Panel switches for each story sticker (owner 2026-12-04).
+                if AppFeature.on(.storyLocationSticker) { actionPill("mappin.and.ellipse", "Location", .red) { route.append(.place) }.newBadgeCorner("storyStickers.location") }
+                if AppFeature.on(.storyLinkSticker) { actionPill("link", "Link", .blue) { route.append(.link) }.newBadgeCorner("storyStickers.link") }
                 actionPill("clock", "Time", .orange) { close(); onTime() }.newBadgeCorner("storyStickers.time")
-                actionPill("photo.on.rectangle.angled", "Photo", .pink) { close(); onPhoto() }.newBadgeCorner("storyStickers.photo")
+                if AppFeature.on(.storyPhotoSticker) { actionPill("photo.on.rectangle.angled", "Photo", .pink) { close(); onPhoto() }.newBadgeCorner("storyStickers.photo") }
                 if AppFeature.on(.storyReactionStickers) { reactionButton.newBadgeCorner("storyStickers.reaction") }
-                weatherPill.newBadgeCorner("storyStickers.weather")
+                if AppFeature.on(.storyWeatherSticker) { weatherPill.newBadgeCorner("storyStickers.weather") }
             }
         }
         .padding(.horizontal, 16)

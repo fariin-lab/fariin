@@ -406,6 +406,7 @@ struct ForwardPicker: View {
     private func stage(in id: String) {
         // Same last door as sendAll: the No Forwarding switch may have come on while this was open.
         guard isShare || !ChatRestrictions.isOn(.noForwarding, cid: sourceCid) else { return }
+        if !isShare, AppFeature.refused(.forwarding) { return }   // panel switch (owner 2026-12-04)
         guard let c = repo.conversations.first(where: { $0.id == id }) else { return }
         guard takePick() else { return }
         let src = sourceCid
@@ -495,6 +496,7 @@ struct ForwardPicker: View {
         // Disable Sharing › No Forwarding (owner, 2026-10-03): every Forward button hides already;
         // this is the last door, for a sheet opened just before the switch was turned on.
         guard isShare || !ChatRestrictions.isOn(.noForwarding, cid: sourceCid) else { return }
+        if !isShare, AppFeature.refused(.forwarding) { return }   // panel switch (owner 2026-12-04)
         let targets = selected
         let note = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         // A note is a second message: a slowed group would remove one of the two.

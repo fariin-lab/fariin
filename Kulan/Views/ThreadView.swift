@@ -5914,7 +5914,7 @@ struct ThreadView: View {
         if let conv = conversation, conv.isChannel, conv.isOwner(me) || conv.admins.contains(me),
            delivered, !m.isSystem, m.pinNotice == nil {
             // His drawing, as on the channel page's Statistics row.
-            out.append(CMAction(title: "View Statistics", icon: "ic_statistics") { statsTarget = MessageRef(id: m.id) })
+            if AppFeature.on(.postStats) { out.append(CMAction(title: "View Statistics", icon: "ic_statistics") { statsTarget = MessageRef(id: m.id) }) }
         }
         out.append(contentsOf: deleteOrTimerRow(m))
         return out
@@ -6102,7 +6102,6 @@ struct ThreadView: View {
     }
 
     private func openReplies(_ ref: MessageRef) {
-        if AppFeature.refused(.channelComments) { return }   // panel switch (owner 2026-12-04)
         if repliesClosing || quotesFor != nil {
             repliesQueued = ref
             if quotesFor != nil { closeReplies() }
@@ -9239,11 +9238,16 @@ struct ThreadView: View {
                     // be the grid's first cell is DELETED rather than kept as a second door. It goes
                     // first because it is the only one of the five that makes something new; the
                     // other four go and fetch something that already exists.
-                    attachTile("ic_gif_tile", "GIF", badge: "attach.gif") {
-                        if !sendHeldBack(.sendStickers, .gifs) { attachGif = true }
+                    // Panel switches "GIFs" and "Files" (owner 2026-12-04).
+                    if AppFeature.on(.gifs) {
+                        attachTile("ic_gif_tile", "GIF", badge: "attach.gif") {
+                            if !sendHeldBack(.sendStickers, .gifs) { attachGif = true }
+                        }
                     }
-                    attachTile("ic_file_tile", "Files", badge: "attach.files") {
-                        if !sendHeldBack(.sendFiles, .files) { attachFiles = true }
+                    if AppFeature.on(.files) {
+                        attachTile("ic_file_tile", "Files", badge: "attach.files") {
+                            if !sendHeldBack(.sendFiles, .files) { attachFiles = true }
+                        }
                     }
                     if AppFeature.on(.location) { attachTile("ic_location", "Location", badge: "attach.location") { if !sendHeldBack(nil, .location) { attachLocation = true } } }
                     if isGroup, AppFeature.on(.polls) { attachTile("ic_poll_tile", "Poll", badge: "attach.poll") { if !sendHeldBack(.sendPolls, .polls) { showPollComposer = true } } }
@@ -9709,6 +9713,7 @@ struct ThreadView: View {
     /// playlists with the same name and cover (the caption on the first). Every bubble first, then
     /// the uploads in order, as `handlePickedFile` does.
     private func sendSongChoice(_ choice: PlaylistComposeSheet.Choice, folder: URL) {
+        if AppFeature.refused(.music) { try? FileManager.default.removeItem(at: folder); return }   // panel switch (owner 2026-12-04)
         playlistUnsentFolder = nil   // the send owns the copies now; closing the sheet must not remove them
         let songs = choice.songs
         // Over `MusicFiles.maxTracks` songs is several playlists in a row (H-29).
