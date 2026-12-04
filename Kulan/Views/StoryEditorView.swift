@@ -358,7 +358,7 @@ struct StoryEditorView: View {
     @State private var reactionPickerID: UUID?
     /// The reaction sticker whose hold-menu (Flip) is open, or nil. See `openStickerMenu`.
     @State private var stickerMenuID: UUID?
-    /// A short line over the editor ("You can add one reaction sticker per story."), or nil.
+    /// A short line over the editor ("You can add up to 3 reaction stickers per story."), or nil.
     @State private var stickerNotice: String?
     /// How far above the badge's top edge the hint floats.
     private static let chipHintGap: CGFloat = 14
@@ -1874,7 +1874,7 @@ struct StoryEditorView: View {
         // Edit Story's saving pill, its toasts and its discard question (one modifier here: this
         // chain is near the type checker's limit).
         .overlay { editLayer }
-        .overlay { stickerNoticeLayer }   // "one reaction sticker per story"
+        .overlay { stickerNoticeLayer }   // "up to 3 reaction stickers per story"
         .toolbar(.hidden, for: .navigationBar)
     }
 
@@ -4273,10 +4273,11 @@ struct StoryEditorView: View {
 
     /// ⛔ THE REACTION STICKER. A white bubble with ❤️ in the middle of the card, a quarter of the
     /// card's shorter side, then the emoji row opens over it so another can be picked (the reference
-    /// app's order: the sticker lands first, the row follows a beat later). One per story.
+    /// app's order: the sticker lands first, the row follows a beat later). Up to 3 per story.
     @MainActor private func addReactionSticker() {
-        guard !stickers.contains(where: { $0.reaction != nil }) else {
-            showStickerNotice("You can add one reaction sticker per story.")
+        // Owner 2026-12-04: up to 3 per story (was 1), as the reference app allows.
+        guard stickers.filter({ $0.reaction != nil }).count < 3 else {
+            showStickerNotice("You can add up to 3 reaction stickers per story.")
             return
         }
         let shorter = min(canvasSize.width, canvasSize.height)
@@ -4433,7 +4434,7 @@ struct StoryEditorView: View {
         }
     }
 
-    /// The editor's short notice ("one reaction sticker per story"), top centre.
+    /// The editor's short notice ("up to 3 reaction stickers per story"), top centre.
     @ViewBuilder var stickerNoticeLayer: some View {
         if let text = stickerNotice {
             Text(text)

@@ -3654,6 +3654,8 @@ final class StoriesService {
         guard let data = snap?.data(),
               let count = data["count"] as? Int ?? (data["repostCount"] is Int ? 0 : nil) else { return nil }
         let recentUids = (data["recent"] as? [String] ?? []).prefix(3)
+        let react = data["react"]
+        await MainActor.run { ChannelStoryCounts.shared.setReact(storyId, react) }
         let (convs, me) = await MainActor.run { (ConversationsRepository.shared.conversations, uid) }
         // Same resolution as `fetchViewers`, so a face in the footer and the same face in the sheet
         // cannot come out differently named — and the same one the CACHE rehydrates through, so a
@@ -3692,6 +3694,8 @@ final class StoriesService {
                       let count = data["count"] as? Int ?? (data["repostCount"] is Int ? 0 : nil) else { return }
                 // The same resolution the one-shot read uses, so a face that arrives live and the
                 // same face fetched a moment earlier cannot come out differently named.
+                let react = data["react"]
+                Task { @MainActor in ChannelStoryCounts.shared.setReact(storyId, react) }
                 let recent = (data["recent"] as? [String] ?? []).prefix(3).map { Self.faces(for: [$0])[0] }
                 onChange(StoryViewSummary(count: count,
                                           reactionCount: data["reactionCount"] as? Int ?? 0,

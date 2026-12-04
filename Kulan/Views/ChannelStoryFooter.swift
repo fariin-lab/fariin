@@ -42,6 +42,22 @@ final class ChannelStoryCounts {
     private(set) var counts: [String: Counts] = [:]
     /// My heart, shown at once; dropped when the next server number arrives.
     private(set) var likeDelta: [String: Int] = [:]
+    /// ⛔ REACTION STICKER COUNTS (owner 2026-12-04): story id -> { emoji: n }, the server's per-emoji
+    /// numbers for the story's reaction stickers. A channel story's followers get them from
+    /// meta/public (this listener); the author from meta/views (`StoriesService`, `setReact`).
+    private(set) var react: [String: [String: Int]] = [:]
+
+    func setReact(_ storyId: String, _ raw: Any?) {
+        let next = Self.parseReact(raw)
+        if react[storyId] != next { react[storyId] = next }
+    }
+
+    nonisolated static func parseReact(_ raw: Any?) -> [String: Int] {
+        guard let d = raw as? [String: Any] else { return [:] }
+        var out: [String: Int] = [:]
+        for (k, v) in d { if let n = (v as? NSNumber)?.intValue, n > 0 { out[k] = n } }
+        return out
+    }
     @ObservationIgnored private var watchId = ""
     @ObservationIgnored private var listener: ListenerRegistration?
 
@@ -65,6 +81,7 @@ final class ChannelStoryCounts {
                 let next = Counts(views: (d["views"] as? NSNumber)?.intValue ?? 0,
                                   likes: (d["likes"] as? NSNumber)?.intValue ?? 0,
                                   reposts: (d["reposts"] as? NSNumber)?.intValue ?? 0)
+                self.setReact(storyId, d["react"])
                 if next.likes != self.counts[storyId]?.likes { self.likeDelta[storyId] = nil }
                 self.counts[storyId] = next
             }
@@ -77,6 +94,7 @@ final class ChannelStoryCounts {
         watchId = ""
         counts = [:]
         likeDelta = [:]
+        react = [:]
     }
 
     func noteLike(_ storyId: String, _ liked: Bool) {

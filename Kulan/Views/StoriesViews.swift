@@ -5627,7 +5627,11 @@ struct StoryViewer: View {
     /// only server number short of the list is the story's total reactions, all emoji together.
     private func reactionTapArea(_ t: StoryTapTarget, story s: Story, mine: Bool) -> StoryUI.StoryTapArea? {
         guard let emoji = t.reaction, let placeholder = URL(string: "about:blank") else { return nil }
-        let count = mine ? (StoryViewerListCache.get(s.id)?.filter { $0.reaction == emoji }.count ?? 0) : 0
+        // Owner 2026-12-04: the server's per-emoji number (meta/views for my story, meta/public for a
+        // channel story's followers, as the reference app shows it under the emoji); my own story
+        // still falls back to the viewer list this phone already holds.
+        let server = ChannelStoryCounts.shared.react[s.id]?[emoji]
+        let count = server ?? (mine ? (StoryViewerListCache.get(s.id)?.filter { $0.reaction == emoji }.count ?? 0) : 0)
         // ⛔ NO FAKE SUCCESS: replies off means the rules refuse the reaction, and receipts off means
         // nothing is written. Then the sticker is only a picture: no burst, and the tap falls
         // through to the story. On my own story only the replies setting counts (nothing is sent).
