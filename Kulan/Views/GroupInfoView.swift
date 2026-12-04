@@ -113,6 +113,9 @@ struct GroupInfoView: View {
     @State private var showEdit = false
     @State private var editAtDescription = false   // Edit Group opened from "Add group description..."
     @State private var showGroupPhoto = false    // tap the photo → the same morph a person's photo uses
+    /// A public channel's live stories for someone who does not follow it (owner 2026-12-04: "when
+    /// channel I'm not following I can't see stories"). The Stories row only has followed channels.
+    @State private var visitorStories: StoryGroup?
     /// The bar while the photo is up (X instead of the back chevron and the story button). Split from
     /// `showGroupPhoto` the way ContactInfoView does it: it fades out on open and back in as the close
     /// BEGINS, with the same 0.28 s ease-out, while `showGroupPhoto` keeps the viewer up until it lands.
@@ -808,17 +811,40 @@ struct GroupInfoView: View {
     // MARK: Header
 
     /// This group's live stories, as the Stories row has them (ring key "g:" + cid).
-    private var groupStories: StoryGroup? {
+    private var trayGroupStories: StoryGroup? {
         StoriesRepository.shared.others.first {
             $0.authorUid == StoryGroup.groupKeyPrefix + cid && !$0.stories.isEmpty
         }
+    }
+    /// The Stories row's copy first; outside the group or channel, the visitor's copy of a public one.
+    private var groupStories: StoryGroup? {
+        trayGroupStories ?? (iAmMember ? nil : visitorStories)
     }
 
     /// Opens the group's stories from its photo; false when there are none.
     private func openGroupStory() -> Bool {
         guard let g = groupStories else { return false }
-        StoryDoor.open(g, from: "groupcircle-\(cid)", deliveredToMe: !g.isMine)
+        // A visitor's copy was found by opening the page, not sent to me, so no reply bar (the
+        // public group page's rule, PublicGroupSheet).
+        StoryDoor.open(g, from: "groupcircle-\(cid)", deliveredToMe: trayGroupStories != nil && !g.isMine)
         return true
+    }
+
+    /// When the visitor's copy is needed: a public group or channel I am not in. Changes when the
+    /// page's details arrive or I follow, so the load runs again then.
+    private var visitorStoriesKey: String {
+        guard let c = conv, c.isPublic, !iAmMember else { return "" }
+        return cid
+    }
+
+    /// The live stories of a public group or channel I am not in (`publicGroupStories`: the server
+    /// names them, each is read through the rules). Nothing for a private one.
+    private func loadVisitorStories() async {
+        guard !visitorStoriesKey.isEmpty, let c = conv else { visitorStories = nil; return }
+        let g = await StoriesRepository.shared.publicGroupStories(cid: cid, name: c.title,
+                                                                  photoUrl: c.avatarUrl)
+        guard !Task.isCancelled else { return }
+        visitorStories = g
     }
 
     /// ⛔ NO BIG PHOTO HEADER FOR A GROUP (owner 2026-10-19, on device): a group with a photo shows
@@ -896,6 +922,7 @@ struct GroupInfoView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
+        .task(id: visitorStoriesKey) { await loadVisitorStories() }
     }
     /// The person profile's no-photo slot (ContactInfoView, 132pt).
     private static let photoSide: CGFloat = 132
