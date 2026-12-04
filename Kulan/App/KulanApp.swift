@@ -56,6 +56,8 @@ struct KulanApp: App {
                     // .cardPixels`), so the open falls back to that as its first frame.
                     // "Get notifications" in the story menu (owner 2026-10-16).
                     StoryNotifyStore.installSeam()
+                    // "Show Stories" in the story menu for a hidden author (owner 2026-12-03).
+                    StoryUnhide.installSeam()
                     // 2026-10-17: story view receipts follow the account (owner).
                     StoryReceiptPrefs.start()
                     StoryPosterSource.provider = {

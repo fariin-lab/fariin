@@ -458,6 +458,13 @@ struct ContactInfoView: View {
         return cid.split(separator: "_").map(String.init).first { $0 != me } ?? ""
     }
 
+    /// I hid this person's stories (`StoryPrefs`); the tick redraws the menu after Show Stories.
+    private var storiesHidden: Bool {
+        _ = StoryHiddenState.shared.tick
+        return !isSelf && !isPreview && cid.contains("_") && !otherUid.isEmpty
+            && otherUid != AuthService.shared.uid && StoryPrefs.isHidden(otherUid)
+    }
+
     /// Am I looking at my own profile as somebody else would see it?
     private var isPreview: Bool { previewUid != nil }
     /// "Gift Fariin Plus" (feature `gifts`, owner 2026-11-19): the row and the ••• item. Only while
@@ -842,6 +849,11 @@ struct ContactInfoView: View {
             Button { changeWallpaper() } label: {
                 Label { Text("Change Wallpaper") } icon: { MenuIcon("ic_wallpaper") }
             }
+        }
+        // Their stories are hidden (owner 2026-12-03): the way back from their profile too. Only
+        // while hidden; the profile never offered Hide.
+        if storiesHidden {
+            Button { StoryUnhide.show(otherUid) } label: { Label("Show Stories", systemImage: "eye") }
         }
         // "Share Profile", not "Share Contact" — what it sends is a Fariin profile link, and there is no
         // contact card behind it (no phone book, no numbers).

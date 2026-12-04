@@ -208,10 +208,18 @@ struct UserView: View {
             // My own group's ring (I own it or am an admin): nothing to hide or report (owner
             // 2026-10-26: "I am the owner, why Report").
             if StoryGroupStaffSeam.isStaff?(userId) != true {
-                // His own drawings (owner 2026-10-17); the symbols stay as the fallback.
-                out.append(.init(title: "Hide Stories", systemImage: "eye.slash", assetImage: "ic_eye_off") {
-                    NotificationCenter.default.post(name: .init("storyActionHide"), object: nil)
-                })
+                if StoryHiddenSeam.isHidden?(userId) == true {
+                    // Already hidden (opened from the Hidden list): the way back, not Hide again.
+                    let uid = userId
+                    out.append(.init(title: "Show Stories", systemImage: "eye") {
+                        NotificationCenter.default.post(name: .init("storyActionUnhide"), object: uid)
+                    })
+                } else {
+                    // His own drawings (owner 2026-10-17); the symbols stay as the fallback.
+                    out.append(.init(title: "Hide Stories", systemImage: "eye.slash", assetImage: "ic_eye_off") {
+                        NotificationCenter.default.post(name: .init("storyActionHide"), object: nil)
+                    })
+                }
                 if StoryGroupStaffSeam.noReport?(userId) != true {
                     // The one Report icon (owner 2026-11-08): SF exclamationmark.bubble, no asset.
                     out.append(.init(title: "Report", systemImage: "exclamationmark.bubble",

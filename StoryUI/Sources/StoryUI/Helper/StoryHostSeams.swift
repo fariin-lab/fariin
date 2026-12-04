@@ -93,6 +93,13 @@ public enum StoryGroupStaffSeam {
     public static var noReport: ((String) -> Bool)?
 }
 
+/// Has the viewer hidden this author's stories (key = the story's user id)? Then the menu offers
+/// "Show Stories" in Hide Stories' place and posts "storyActionUnhide" with the user id as the
+/// object (owner 2026-12-03: a hidden person's story opened from the Hidden list said Hide again).
+public enum StoryHiddenSeam {
+    public static var isHidden: ((String) -> Bool)?
+}
+
 /// May the viewer edit the story on screen? The host sets it as the story changes: true when I
 /// posted it, a group story included. The menu offers "Edit Story" (owner 2026-11-20, it replaced
 /// Edit Caption / Add Caption) and posts "storyActionEditStory".

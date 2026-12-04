@@ -55,6 +55,8 @@ struct StoriesTabView: View {
     /// see the hidden stories, make the default folded"). Not remembered: the reference app opens
     /// its hidden section closed on each visit, since hiding someone means not wanting to see them.
     @State private var hiddenCollapsed = true
+    /// The Friends page's Hidden section (owner 2026-12-03): folded on every visit, as above.
+    @State private var friendsHiddenOpen = false
     /// Who sat under "Viewed updates" when the hold began — see `friendsList`. nil = not held.
     @State private var viewedHold: Set<String>?
     /// ⛔ AND THE ORDER INSIDE EACH SECTION IS HELD TOO — audit 2026-10-11 #2: a close reloads the
@@ -1122,13 +1124,10 @@ struct StoriesTabView: View {
         for g in hiddenFriends {
             if let t = listLift(row: g.id, title: g.name,
                                 subtitle: StoryListRow.subtitle(g),
-                                badge: false, badgeUid: g.authorUid, at: p, actions: [
-                CMAction(title: "Send Message", icon: "ic_menu_chat") { openStoryChat(g) },
-                CMAction(title: "View Profile", icon: "ic_account") { profileGroup = g },
-                CMAction(title: "Unhide Story", icon: "tray.and.arrow.up") {
-                    StoryPrefs.toggleHidden(g.authorUid)
-                    withAnimation(.easeInOut(duration: 0.25)) { prefsTick += 1 }   // moves back up, animated
-                }]) { return t }
+                                badge: false, badgeUid: g.authorUid, at: p,
+                                // "Show Stories" (owner 2026-12-03): the same words and toast + Undo
+                                // everywhere; the tick it bumps moves the row back up, animated.
+                                actions: hiddenActions(g)) { return t }
         }
         return nil
     }
@@ -1319,6 +1318,9 @@ struct StoriesTabView: View {
         /// Every "Everyone" story from people, groups and channels (owner 2026-11-30). Owner
         /// account only: the compass in the header, which nobody else sees.
         case publicStories
+        /// The people whose stories he hid, each with Unhide (owner 2026-12-03): the ••• menu's
+        /// "Hidden Stories" on the News page, which has no Hidden Stories list of its own.
+        case hiddenStories
     }
 
     @ViewBuilder func glowDestination(_ r: GlowRoute) -> some View {
@@ -1342,6 +1344,7 @@ struct StoriesTabView: View {
             // page's business and none of which belong on a page of its own. That stays true; only
             // the numbers below have changed.
             ScrollView {
+                VStack(spacing: 0) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: StoryTileGrid.gap),
                                          count: StoryTileGrid.columns),
                           spacing: StoryTileGrid.gap) {
@@ -1369,12 +1372,17 @@ struct StoriesTabView: View {
                 }
                 .padding(.horizontal, StoryTileGrid.margin)
                 .padding(.top, 8)
+                // Hidden people, folded at the bottom with their count (owner 2026-12-03).
+                friendsPageHiddenSection
+                }
                 // The same hold as the section this page opens from — the cards are the shared
                 // thing and so is what a press on one offers. Its own `ScrollView`, so the press
-                // installs on this page's scroller rather than the tab's.
+                // installs on this page's scroller rather than the tab's. The Hidden rows answer
+                // with Show Stories in Hide's place.
                 .glowCardLongPress {
                     friendsGridTarget(at: $0, corner: StoryTileGrid.corner,
                                       key: Self.friendsPageKey)
+                        ?? (friendsHiddenOpen ? hiddenRowTarget(at: $0, key: Self.friendsHiddenKey) : nil)
                 }
             }
             .navigationTitle("Friends")
@@ -1384,6 +1392,8 @@ struct StoriesTabView: View {
             .toolbar(.hidden, for: .tabBar)
         case .notifications:
             GlowNotificationsView()
+        case .hiddenStories:
+            hiddenStoriesPage
         case .publicStories:
             PublicStoriesView(onCamera: { composeStory() })
                 .toolbar(.hidden, for: .tabBar)
@@ -1427,6 +1437,13 @@ struct StoriesTabView: View {
         Menu {
             NavigationLink(value: GlowRoute.storyPrivacy) {
                 Label("Story privacy", systemImage: "lock")
+            }
+            // News page only (owner 2026-12-03): the way back from Hide Stories, while anyone is
+            // hidden. The old page keeps its Hidden Stories fold in the list.
+            if newsActive && !hiddenFriends.isEmpty {
+                NavigationLink(value: GlowRoute.hiddenStories) {
+                    Label { Text("Hidden Stories") } icon: { Image("ic_eye_off").renderingMode(.template) }
+                }
             }
             // News page only: the owner's compass lives here instead of in the bar (SPEC 8.1 [m31]).
             if newsActive && ChatService.iAmOwnerAccount {
@@ -1559,6 +1576,7 @@ struct StoriesTabView: View {
     /// so a hide from either one takes effect on both.
     private var visibleFriends: [StoryGroup] {
         _ = prefsTick
+        _ = StoryHiddenState.shared.tick   // Show Stories / its Undo, from any page
         return StoriesRepository.shared.others.filter { !StoryPrefs.isHidden($0.authorUid) }
     }
 
@@ -1566,6 +1584,7 @@ struct StoriesTabView: View {
     /// filter.
     private var hiddenFriends: [StoryGroup] {
         _ = prefsTick
+        _ = StoryHiddenState.shared.tick
         return StoriesRepository.shared.others.filter { StoryPrefs.isHidden($0.authorUid) }
     }
 
@@ -1683,6 +1702,106 @@ struct StoriesTabView: View {
     /// with nobody to act on.
     private var hidePrompt: Binding<Bool> {
         Binding(get: { hideTarget != nil }, set: { if !$0 { hideTarget = nil } })
+    }
+
+    // MARK: - Hidden stories (owner 2026-12-03)
+
+    /// THE HIDDEN STORIES PAGE: the ••• menu's entry on the News page. One row per hidden person
+    /// with a live story; a tap plays their stories (walking this list only), Unhide on the row or
+    /// Show Stories on its long press brings them back to the Friends row with "Stories shown" + Undo.
+    @ViewBuilder private var hiddenStoriesPage: some View {
+        let hidden = hiddenFriends
+        Group {
+            if hidden.isEmpty {
+                ContentUnavailableView("No Hidden Stories", systemImage: "eye.slash",
+                                       description: Text("People whose stories you hide appear here."))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: StoryListRow.rowSpacing) {
+                        ForEach(hidden) { g in
+                            HiddenStoryRow(group: g, key: Self.hiddenPageKey(g.id)) {
+                                openHiddenStory(g, key: Self.hiddenPageKey(g.id))
+                            }
+                        }
+                    }
+                    .padding(.top, 12 - StoryListRow.rowPad)
+                    .padding(.bottom, 24 - StoryListRow.rowPad)
+                    .glowCardLongPress { hiddenRowTarget(at: $0, key: Self.hiddenPageKey) }
+                }
+            }
+        }
+        .navigationTitle("Hidden Stories")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
+    /// The Friends page's "Hidden" fold: only while someone is hidden, folded, with the count.
+    @ViewBuilder private var friendsPageHiddenSection: some View {
+        let hidden = hiddenFriends
+        if !hidden.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { friendsHiddenOpen.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Hidden (\(hidden.count))")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Self.listHeadingColor)
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(friendsHiddenOpen ? 0 : 180))
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, StoryListRow.margin)
+                    .padding(.top, 20)
+                    .padding(.bottom, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(friendsHiddenOpen ? "Hide hidden stories" : "Show hidden stories")
+                if friendsHiddenOpen {
+                    LazyVStack(alignment: .leading, spacing: StoryListRow.rowSpacing) {
+                        ForEach(hidden) { g in
+                            HiddenStoryRow(group: g, key: Self.friendsHiddenKey(g.id), dimmed: true) {
+                                openHiddenStory(g, key: Self.friendsHiddenKey(g.id))
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, 24 - StoryListRow.rowPad)
+        }
+    }
+
+    /// Their own key namespaces: both pages sit on the tab's stack over rows keyed by the bare id.
+    private static func hiddenPageKey(_ id: String) -> String { "hiddenpage-\(id)" }
+    private static func friendsHiddenKey(_ id: String) -> String { "friendshidden-\(id)" }
+
+    /// A hidden person's story walks the hidden list only, pinned to the row it came from.
+    private func openHiddenStory(_ g: StoryGroup, key: String) {
+        StoryDoor.open(g, among: hiddenFriends, from: key,
+                       pinned: true,
+                       deliveredToMe: true,
+                       onProfile: { grp in profileGroup = grp })
+    }
+
+    /// A hidden row's long press: the friend menu with Show Stories in Hide's place.
+    private func hiddenRowTarget(at p: CGPoint, key: (String) -> String) -> StoryMenuTarget? {
+        for g in hiddenFriends {
+            if let t = listLift(row: key(g.id), title: g.name,
+                                subtitle: StoryListRow.subtitle(g),
+                                badge: false, badgeUid: g.authorUid, at: p,
+                                actions: hiddenActions(g)) { return t }
+        }
+        return nil
+    }
+
+    private func hiddenActions(_ g: StoryGroup) -> [CMAction] {
+        let official = OfficialChannel.isOfficial(g.authorUid) || g.groupConvId != nil
+        return [CMAction(title: official ? "Open Messages" : "Send Message", icon: "ic_menu_chat") { openStoryChat(g) }]
+            + (official ? [] : [CMAction(title: "View Profile", icon: "ic_account") { profileGroup = g }])
+            + [StoryUnhide.action(g.authorUid)]
     }
 
     // MARK: - The doors

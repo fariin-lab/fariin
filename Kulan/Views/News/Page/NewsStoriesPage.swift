@@ -410,6 +410,7 @@ struct NewsSearchHeader: View {
 
     var body: some View {
         let q = query.lowercased()
+        let _ = StoryHiddenState.shared.tick   // a Show Stories / Undo redraws the matches
         let friends: [StoryGroup] = !showsFriends ? [] : StoriesRepository.shared.others
             .filter { !StoryPrefs.isHidden($0.authorUid) && $0.name.lowercased().contains(q) }
         let search = NewsSearchStore.shared
