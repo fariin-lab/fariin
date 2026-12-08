@@ -277,6 +277,7 @@ final class StickerSets {
         if st.isFull { return .full }
         remember(s, ref: it.r)
         apply(.add(id: id, item: it))
+        SharedStickerSets.shared.resyncSoon(id)
         return .added
     }
 
@@ -286,6 +287,7 @@ final class StickerSets {
         guard set(id)?.contains(ref) == true else { return false }
         let before = sets
         apply(.remove(id: id, ref: ref))
+        SharedStickerSets.shared.resyncSoon(id)
         return keepOrphans(before: before) > 0
     }
 
@@ -317,11 +319,13 @@ final class StickerSets {
     func setCover(_ id: String, ref: String?) {
         guard let st = set(id), st.cover != ref else { return }
         apply(.cover(id: id, ref: ref))
+        SharedStickerSets.shared.resyncSoon(id)
     }
 
     func reorderItems(_ id: String, refs: [String]) {
         guard let st = set(id), st.items.map(\.r) != refs else { return }
         apply(.reorderItems(id: id, refs: refs))
+        SharedStickerSets.shared.resyncSoon(id)
     }
 
     /// The red Delete of a made sticker: out of every set, nothing kept (it is going for good).

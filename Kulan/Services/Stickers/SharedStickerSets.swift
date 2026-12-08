@@ -114,6 +114,12 @@ final class SharedStickerSets {
             NotificationCenter.default.post(name: StickerStore.packsChanged, object: nil)
             if let l = try? await call("stickerSetLinks", [:]), let links = l["links"] as? [String: String] {
                 myLinks = links
+                // Once a launch, each linked set catches up with edits made before this fix
+                // (2026-12-08) or while offline.
+                if !resyncedThisLaunch {
+                    resyncedThisLaunch = true
+                    for id in links.keys where StickerSets.shared.set(id) != nil { resyncSoon(id) }
+                }
             }
         }
     }
@@ -163,6 +169,23 @@ final class SharedStickerSets {
         let finalName = d["name"] as? String ?? name
         myLinks[setId] = finalName
         return ("\(KulanApp.linkHost)/addstickers/\(finalName)", skipped)
+    }
+
+    /// ⛔ A SHARED SET FOLLOWS ITS EDITS (owner 2026-12-08: the link said "0 stickers"). The link
+    /// copied the set once, when it was shared; stickers added later never reached it. Any change to
+    /// a set with a link shares it again under the same name (2 s after the last change), which
+    /// sends the new stickers' public copies and refreshes what the link shows.
+    @ObservationIgnored private var resyncedThisLaunch = false
+    @ObservationIgnored private var resyncTasks: [String: Task<Void, Never>] = [:]
+    func resyncSoon(_ setId: String) {
+        guard let name = myLinks[setId] else { return }
+        resyncTasks[setId]?.cancel()
+        resyncTasks[setId] = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !Task.isCancelled, self.myLinks[setId] == name else { return }
+            self.resyncTasks[setId] = nil
+            _ = try? await self.share(setId: setId, name: name, progress: { _, _ in })
+        }
     }
 
     func unshare(setId: String) async throws {
