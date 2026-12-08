@@ -1861,6 +1861,10 @@ enum NewsListRow: Hashable {
                 guard let self else { return }
                 let from: UIView = self.visibleCell(id: id) ?? self.collectionView
                 NewsOpenRouter.share(p, surface: surface, from: from)
+            },
+            onShowInChat: { [weak self] in
+                guard let self else { return }
+                NewsOpenRouter.openPost(p, surface: surface, push: self.router.push)
             })
     }
 

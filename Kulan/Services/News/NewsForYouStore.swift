@@ -661,6 +661,8 @@ struct NewsToast: Identifiable, Equatable {
             setVote(post.pk, .liked)
             NewsVoteQueue.shared.enqueue(cid: cid, mid: mid, action: .like)
         }
+        // The reference app says what Interesting does (owner 2026-12-08); our own words.
+        if voteState(post) == .liked { ToastNotice.show("You'll see more posts like this.") }
         saveHidden()
     }
 

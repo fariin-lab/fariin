@@ -24,10 +24,21 @@ import UIKit
     static func configuration(for post: NewsPost, surface: NewsSurface, mode: NewsDisplayMode,
                               restrictions: NewsRestrictions, liked: Bool = false, disliked: Bool = false,
                               previewProvider: @escaping () -> UIViewController?,
-                              onVote: @escaping (Bool) -> Void, onShare: @escaping () -> Void) -> UIContextMenuConfiguration? {
+                              onVote: @escaping (Bool) -> Void, onShare: @escaping () -> Void,
+                              onShowInChat: (() -> Void)? = nil) -> UIContextMenuConfiguration? {
         var children: [UIMenuElement] = []
         if surface == .feed {
             children.append(NewsVoteMenuRow.menu(liked: liked, disliked: disliked, onVote: onVote))
+        }
+        // "Show in Chat" (owner 2026-12-08, the reference app's feed has it): the post in its channel.
+        var plain: [UIMenuElement] = []
+        if let onShowInChat {
+            plain.append(UIAction(title: "Show in Chat", image: UIImage(systemName: "bubble.left")) { _ in
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(shareDelay * 1_000_000_000))
+                    onShowInChat()
+                }
+            })
         }
         if !restrictions.noForwarding {
             let share = UIAction(title: "Share", image: UIImage(systemName: "arrowshape.turn.up.right")) { _ in
@@ -36,9 +47,10 @@ import UIKit
                     onShare()
                 }
             }
-            // Its own inline section, so UIKit draws the divider under the vote row.
-            children.append(UIMenu(title: "", options: .displayInline, children: [share]))
+            plain.append(share)
         }
+        // Their own inline section, so UIKit draws the divider under the vote row.
+        if !plain.isEmpty { children.append(UIMenu(title: "", options: .displayInline, children: plain)) }
         let elements = children
         return UIContextMenuConfiguration(identifier: post.id as NSString,
                                           previewProvider: previewProvider,
