@@ -239,6 +239,7 @@ struct NewsStoriesPage: View {
         router.segmentChanged = { s in model.setSegment(s) }
         router.openFindChannels = { pathBinding.wrappedValue.append(NewsPageRoute.findChannels) }
         model.openHiddenChannels = { pathBinding.wrappedValue.append(NewsPageRoute.hiddenChannels) }
+        model.openSettings = { pathBinding.wrappedValue.append(NewsPageRoute.settings) }
     }
 
     /// Stage 3 pushes. "Find channels" is today's channel directory; a channel opened from it goes on
@@ -247,6 +248,10 @@ struct NewsStoriesPage: View {
         switch route {
         case .hiddenChannels:
             NewsHiddenChannelsPage()
+        case .settings:
+            let pathBinding = $path
+            NewsSettingsPage(openHidden: { pathBinding.wrappedValue.append(NewsPageRoute.hiddenChannels) },
+                             openTopics: { model.showsTopicSheet = true })
         case .findChannels:
             let pathBinding = $path
             DiscoverChannelsView(onOpen: { cid, handle in

@@ -24,6 +24,7 @@ import Observation
 
     /// The page's own pushes, filled by the page (its navigation path): the Hidden Channels page.
     @ObservationIgnored var openHiddenChannels: () -> Void = {}
+    @ObservationIgnored var openSettings: () -> Void = {}
 
     /// The "Filter Topics" sheet is up (News menu, owner 2026-12-03). Presented by `NewsStoriesPage`.
     var showsTopicSheet = false
@@ -125,6 +126,8 @@ import Observation
             NewsAddedStore.shared.markAllRead()
         case .hiddenChannels:
             openHiddenChannels()
+        case .settings:
+            openSettings()
         case .filterTopics:
             // Only where the menu offers it: For you, with the filter available, no search text (the
             // results cover the feed and fold the pill, so a pick there would change nothing visible).
@@ -177,6 +180,8 @@ struct NewsMenuItems: View {
                 // second line: a system menu row draws no custom pill.
                 Label { Text("Filter Topics") } icon: { MenuIcon("ic_filter_lines") }
                 if Self.topicsBadgeOn { Text("New") }
+            case .settings:
+                Label("News Settings", systemImage: "gearshape")
             case .mode(let m):
                 Text(Self.title(m))   // not reached: the modes are drawn by the picker
             }

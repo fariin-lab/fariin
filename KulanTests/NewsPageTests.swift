@@ -101,14 +101,14 @@ final class NewsPageTests: XCTestCase {
 
     func testMenuEntriesInOrder() {
         XCTAssertEqual(NewsPageRules.menuActions(segment: .added),
-                       [.reload, .markAllRead, .mode(.compact), .mode(.expanded)])
+                       [.reload, .markAllRead, .settings, .mode(.compact), .mode(.expanded)])
         XCTAssertEqual(NewsPageRules.menuActions(segment: .forYou),
-                       [.reload, .hiddenChannels, .mode(.compact), .mode(.expanded)])
+                       [.reload, .hiddenChannels, .settings, .mode(.compact), .mode(.expanded)])
         // "Filter Topics" right after Hidden Channels, For you only, only while topics are offered.
         XCTAssertEqual(NewsPageRules.menuActions(segment: .forYou, topicsAvailable: true),
-                       [.reload, .hiddenChannels, .filterTopics, .mode(.compact), .mode(.expanded)])
+                       [.reload, .hiddenChannels, .filterTopics, .settings, .mode(.compact), .mode(.expanded)])
         XCTAssertEqual(NewsPageRules.menuActions(segment: .added, topicsAvailable: true),
-                       [.reload, .markAllRead, .mode(.compact), .mode(.expanded)])
+                       [.reload, .markAllRead, .settings, .mode(.compact), .mode(.expanded)])
     }
 
     @MainActor func testModelStoresModeAndPinchOnlyRemembers() {

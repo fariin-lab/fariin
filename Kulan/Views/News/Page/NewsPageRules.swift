@@ -96,6 +96,7 @@ enum NewsPageRules {
         if segment == .added { out.append(.markAllRead) }
         if segment == .forYou { out.append(.hiddenChannels) }
         if segment == .forYou, topicsAvailable { out.append(.filterTopics) }
+        out.append(.settings)
         out.append(.mode(.compact))
         out.append(.mode(.expanded))
         return out
@@ -110,6 +111,8 @@ enum NewsMenuAction: Hashable {
     case hiddenChannels
     /// Opens the "Filter Topics" sheet (owner 2026-12-03).
     case filterTopics
+    /// Pushes News Settings (owner 2026-12-08).
+    case settings
     case mode(NewsDisplayMode)
 }
 
@@ -119,4 +122,5 @@ enum NewsMenuAction: Hashable {
 enum NewsPageRoute: Hashable {
     case hiddenChannels
     case findChannels
+    case settings
 }

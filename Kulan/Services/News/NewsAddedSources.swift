@@ -71,7 +71,15 @@ struct NewsSourceSnapshot: Equatable {
     static func snapshot(me: String) -> NewsSourceSnapshot {
         var s = NewsSourceSnapshot()
         let follows = ChannelFollows.shared
-        for cid in follows.entries.keys where !cid.isEmpty {
+        let repo = ConversationsRepository.shared
+        // News Settings (2026-12-08): archived channels and the picked folders.
+        let settings = NewsSettings.shared
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let narrowed = !settings.includeArchived || !settings.folderIds.isEmpty
+        let rows: [String: Conversation] = narrowed
+            ? Dictionary(repo.conversations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
+        for (cid, entry) in follows.entries where !cid.isEmpty {
+            if narrowed, !settings.allows(cid, conv: rows[cid], archived: entry.archived, me: me, nowMs: nowMs) { continue }
             s.ids.insert(cid)
             if let raw = follows.newsRawDoc(cid) {
                 s.heads[cid] = NewsChannelHead.parse(cid: cid, data: raw)
@@ -79,8 +87,8 @@ struct NewsSourceSnapshot: Equatable {
                 s.missing.append(cid)
             }
         }
-        let repo = ConversationsRepository.shared
         for c in repo.conversations where c.isChannel && c.users.contains(me) && !s.ids.contains(c.id) {
+            if narrowed, !settings.allows(c.id, conv: c, archived: c.isArchived(me), me: me, nowMs: nowMs) { continue }
             s.ids.insert(c.id)
             if let raw = repo.newsRawDoc(c.id) {
                 s.heads[c.id] = NewsChannelHead.parse(cid: c.id, data: raw)

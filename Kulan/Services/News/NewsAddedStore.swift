@@ -556,6 +556,12 @@ import FirebaseFirestore
     }
 
     /// Menu Reload / error Retry: a fresh window from the newest end; refused channels are asked again.
+    /// News Settings changed which channels feed Added: drop what left, load what came in.
+    func settingsChanged() {
+        guard uid != nil, didLoadSnapshot else { return }
+        reload()
+    }
+
     func reload() {
         guard uid != nil, didLoadSnapshot else { appear(); return }
         blocked = []

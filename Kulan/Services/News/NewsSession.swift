@@ -24,6 +24,7 @@ import Foundation
         NewsMediaLoader.shared.reset()
         // Stage 3 (For you): stores, queues and timers of the account.
         NewsForYouStore.shared.reset()
+        NewsSettings.shared.reset()
         NewsInterestsStore.shared.reset()
         NewsSearchStore.shared.reset()
         NewsVoteQueue.shared.reset()
