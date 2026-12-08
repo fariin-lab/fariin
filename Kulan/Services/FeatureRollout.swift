@@ -46,6 +46,9 @@ enum FeatureKey: String, CaseIterable {
     case createGroup, createChannel, gifs, files, music, forwarding, pinMessages
     case storyLocationSticker, storyLinkSticker, storyWeatherSticker, storyPhotoSticker
     case postStats, channelApiKey, screenShare, glow, activityFeed
+    /// The new group / channel / chat profile with its media tabs (owner 2026-12-08: "I want to
+    /// control it from the admin panel"). No rule = only @nan, as it was built.
+    case profileTabs
 }
 
 /// The one question every door asks (owner 2026-12-04). The server refuses too where it can.

@@ -15,7 +15,10 @@ enum ProfileTabsGate {
     static let users: Set<String> = [
         "SVf0zxDVZzO8oLbGvM150QWgIWd2",   // @nan (was @v)
     ]
-    static var isOn: Bool { users.contains(AuthService.shared.uid ?? "") }
+    /// The panel's "New profile design" row decides once it has a rule; until then only @nan.
+    static var isOn: Bool {
+        FeatureRollout.ruleForMe(.profileTabs) ?? users.contains(AuthService.shared.uid ?? "")
+    }
 }
 
 struct ProfileTabsSection: View {
