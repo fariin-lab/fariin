@@ -192,7 +192,7 @@ import FirebaseFirestore
     private func retryAppear() {
         guard appearRetryTask == nil else { return }
         appearRetryTask = Task { @MainActor [weak self] in
-            for _ in 0..<60 {
+            while true {   // no cap: a slow sign-in past 30 s stuck the skeleton again
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, self.wantsAppear else { break }
                 if NewsFeature.isOn, Auth.auth().currentUser != nil {
@@ -1181,6 +1181,8 @@ import FirebaseFirestore
         withObservationTracking {
             _ = ChannelFollows.shared.conversations
             _ = ConversationsRepository.shared.conversations
+            // News Settings picked folders: a folder edit changes which channels feed Added.
+            if !NewsSettings.shared.folderIds.isEmpty { _ = ChatFoldersStore.shared.folders }
         } onChange: {
             Task { @MainActor in NewsAddedStore.shared.sourcesChanged(token) }
         }

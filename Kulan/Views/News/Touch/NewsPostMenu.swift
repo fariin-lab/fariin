@@ -82,7 +82,8 @@ import UIKit
     /// Room above the menu: the window height minus its safe areas, the menu (two rows for For you,
     /// one otherwise) and 24 pt of breathing room.
     static func maxHeight(windowHeight: CGFloat, safeTop: CGFloat, safeBottom: CGFloat, forYou: Bool) -> CGFloat {
-        let menu: CGFloat = forYou ? 72 + 8 + 44 : 44
+        // Show in Chat and Share (2026-12-08: Show in Chat made it one row taller than counted).
+        let menu: CGFloat = forYou ? 72 + 8 + 88 : 88
         return max(120, windowHeight - safeTop - safeBottom - menu - 24)
     }
 

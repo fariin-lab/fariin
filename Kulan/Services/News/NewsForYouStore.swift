@@ -148,11 +148,16 @@ struct NewsToast: Identifiable, Equatable {
 
     /// For you shown (segment selected, page appeared, app back with it on screen).
     func appear() {
-        visible = true
+        // ⛔ ACCOUNT FIRST, THEN VISIBLE (2026-12-08, the real cause of the skeleton that never
+        // ended): on a cold launch `ensureAccount` meets a new uid and runs `reset()`, which clears
+        // `visible`; set before it, the flag was wiped, so the disk read's "visible? then open" never
+        // asked the server and only a pull did.
         guard ensureAccount() != nil else {
+            visible = true
             retryAppear()
             return
         }
+        visible = true
         NewsInterestsStore.shared.load()
         NewsAPI.warm()
         runOpenRule()
@@ -168,7 +173,9 @@ struct NewsToast: Identifiable, Equatable {
     private func retryAppear() {
         guard appearRetryTask == nil else { return }
         appearRetryTask = Task { @MainActor [weak self] in
-            for _ in 0..<60 {
+            // Every half second while the page is up, however long sign-in or the features doc
+            // takes (a slow network went past the old 30 s cap and stuck again).
+            while true {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, self.visible else { break }
                 if self.ensureAccount() != nil {

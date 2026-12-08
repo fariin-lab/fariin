@@ -44,7 +44,8 @@ struct NewsSettingsPage: View {
             if !pickable.isEmpty {
                 Section {
                     Button { settings.clearFolders() } label: {
-                        check("All Channels", on: settings.folderIds.isEmpty)
+                        // A picked folder that was deleted narrows nothing: All Channels again.
+                        check("All Channels", on: settings.folderIds.isDisjoint(with: pickable.map(\.id)))
                     }
                     ForEach(pickable) { f in
                         Button { settings.toggleFolder(f.id) } label: {
