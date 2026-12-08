@@ -118,13 +118,20 @@ final class SharedStickerSets {
                 // (2026-12-08) or while offline.
                 if !resyncedThisLaunch {
                     resyncedThisLaunch = true
-                    for id in links.keys where StickerSets.shared.set(id) != nil { resyncSoon(id) }
+                    for id in links.keys where StickerSets.shared.set(id) != nil { startResync(id) }
                 }
             }
         }
     }
 
-    func wipe() { added = []; myLinks = [:]; loadedAt = nil }
+    func wipe() {
+        added = []; myLinks = [:]; loadedAt = nil
+        resyncedThisLaunch = false
+        resyncTasks.values.forEach { $0.cancel() }
+        resyncTasks = [:]
+        wantsResync = []
+        stopped = []
+    }
 
     func isAdded(_ key: String) -> Bool { added.contains { $0.key == key } }
 
@@ -150,7 +157,9 @@ final class SharedStickerSets {
 
     /// Names the set and returns its link. Stickers I made go first as public copies (`progress`
     /// counts them). Returns how many could not be shared (not uploaded yet, or not mine).
-    func share(setId: String, name: String, progress: @escaping (Int, Int) -> Void) async throws -> (url: String, skipped: Int) {
+    func share(setId: String, name: String, progress: @escaping (Int, Int) -> Void,
+               resync: Bool = false) async throws -> (url: String, skipped: Int) {
+        if !resync { stopped.remove(setId) }
         var d = try await call("stickerSetShare", ["setId": setId, "name": name])
         var missing = (d["missing"] as? [String]) ?? []
         var skipped = 0
@@ -162,33 +171,60 @@ final class SharedStickerSets {
                 if await StickerLibrary.shared.sendLinkCopy(sid) { done += 1 } else { skipped += 1 }
                 progress(done + skipped, total)
             }
+            if resync && stopped.contains(setId) { throw CancellationError() }
             d = try await call("stickerSetShare", ["setId": setId, "name": name])
             missing = (d["missing"] as? [String]) ?? []
             skipped = missing.count
         }
         let finalName = d["name"] as? String ?? name
+        if resync && stopped.contains(setId) {
+            // Stopped while this was on its way: take the link down again, keep it off here.
+            _ = try? await call("stickerSetUnshare", ["setId": setId])
+            throw CancellationError()
+        }
         myLinks[setId] = finalName
         return ("\(KulanApp.linkHost)/addstickers/\(finalName)", skipped)
     }
 
     /// ⛔ A SHARED SET FOLLOWS ITS EDITS (owner 2026-12-08: the link said "0 stickers"). The link
-    /// copied the set once, when it was shared; stickers added later never reached it. Any change to
-    /// a set with a link shares it again under the same name (2 s after the last change), which
-    /// sends the new stickers' public copies and refreshes what the link shows.
+    /// copied the set once, when it was shared; stickers added later never reached it. The server
+    /// re-shares ITS saved copy of the set, so an edit only marks the set here, and the re-share runs
+    /// once `StickerSets` has saved that edit (`setsSaved`), never on a timer that could beat it.
     @ObservationIgnored private var resyncedThisLaunch = false
     @ObservationIgnored private var resyncTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var wantsResync: Set<String> = []
+    /// Stop Sharing pressed: a re-share already on its way must not bring the link back.
+    @ObservationIgnored private var stopped: Set<String> = []
+
+    /// An edit of set `setId` (add, remove, cover, order, rename): re-share after the save.
     func resyncSoon(_ setId: String) {
+        guard myLinks[setId] != nil else { return }
+        wantsResync.insert(setId)
+    }
+
+    /// `StickerSets` saved the sets on the server: the marked ones re-share now.
+    func setsSaved() {
+        let ids = wantsResync
+        wantsResync = []
+        for id in ids { startResync(id) }
+    }
+
+    private func startResync(_ setId: String) {
         guard let name = myLinks[setId] else { return }
         resyncTasks[setId]?.cancel()
         resyncTasks[setId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             guard let self, !Task.isCancelled, self.myLinks[setId] == name else { return }
-            self.resyncTasks[setId] = nil
-            _ = try? await self.share(setId: setId, name: name, progress: { _, _ in })
+            _ = try? await self.share(setId: setId, name: name, progress: { _, _ in }, resync: true)
+            if !Task.isCancelled { self.resyncTasks[setId] = nil }
         }
     }
 
     func unshare(setId: String) async throws {
+        stopped.insert(setId)
+        resyncTasks[setId]?.cancel()
+        resyncTasks[setId] = nil
+        wantsResync.remove(setId)
         _ = try await call("stickerSetUnshare", ["setId": setId])
         myLinks[setId] = nil
     }

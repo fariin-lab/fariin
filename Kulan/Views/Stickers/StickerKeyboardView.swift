@@ -1558,9 +1558,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private var stripOrder: [UIButton] {
         guard popularShelf else { return stripButtons }
         var at = 0
-        if let f = sections.firstIndex(where: { $0.shelf == .favorites }) {
+        // The strip's own list (a set shown alone has no Recent/Saved in `sections`).
+        if let f = allSections.firstIndex(where: { $0.shelf == .favorites }) {
             at = f + 1
-        } else if let r = sections.firstIndex(where: { $0.shelf == .recents }) {
+        } else if let r = allSections.firstIndex(where: { $0.shelf == .recents }) {
             at = r + 1
         }
         var out = stripButtons

@@ -267,6 +267,7 @@ final class StickerSets {
         let name = Self.cleanName(raw)
         guard !name.isEmpty, set(id) != nil else { return }
         apply(.rename(id: id, name: name))
+        SharedStickerSets.shared.resyncSoon(id)
     }
 
     @discardableResult
@@ -330,7 +331,10 @@ final class StickerSets {
 
     /// The red Delete of a made sticker: out of every set, nothing kept (it is going for good).
     func removeEverywhere(_ ref: String) {
-        for st in sets where st.contains(ref) { apply(.remove(id: st.id, ref: ref)) }
+        for st in sets where st.contains(ref) {
+            apply(.remove(id: st.id, ref: ref))
+            SharedStickerSets.shared.resyncSoon(st.id)
+        }
         known[ref] = nil
     }
 
@@ -586,6 +590,8 @@ final class StickerSets {
             backoff = 5
             adoptServer((r.data as? [String: Any]) ?? [:], sentCount: sentCount)
             lastFetchAt = Date()
+            // Saved: a shared set's link can now copy the new state (2026-12-08).
+            if pending.isEmpty { SharedStickerSets.shared.setsSaved() }
             if loadState != .loaded { loadState = .loaded }
             if !pending.isEmpty { schedulePush(after: 1.5) }
         } catch let e as NSError where e.domain == FunctionsErrorDomain {
