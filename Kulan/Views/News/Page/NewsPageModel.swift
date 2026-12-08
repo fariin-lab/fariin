@@ -139,7 +139,7 @@ import Observation
 
 /// THE NEWS MENU'S ENTRIES (SPEC 8.6), shared by the mode button's long press and the ••• menu:
 /// "Reload Feed", "Mark All as Read" (Added only), "Hidden Channels" (For you only), "Filter Topics"
-/// (For you, topics on), a divider, "Compact", "Expanded" (check on the current one).
+/// (For you, topics on). Compact / Expanded left the menu 2026-12-08: the mode button's tap does it.
 struct NewsMenuItems: View {
     let model: NewsPageModel
     /// Read when the chosen action runs (0.25 s after the menu closes), not when the menu was drawn.
@@ -157,20 +157,8 @@ struct NewsMenuItems: View {
         ForEach(actions.filter { !Self.isMode($0) }, id: \.self) { action in
             item(action)
         }
-        Divider()
-        // The two modes as the system's inline picker: the check sits in the leading slot and both
-        // rows line up, as in any native menu (a "checkmark" Label would draw it as a trailing icon).
-        Picker(selection: Binding(get: { model.mode },
-                                  set: { m in
-                                      MainActor.assumeIsolated {
-                                          model.menuChose(.mode(m), searchActive: searchActive)
-                                      }
-                                  })) {
-            ForEach(actions.compactMap(Self.modeOf), id: \.self) { m in
-                Text(Self.title(m)).tag(m)
-            }
-        } label: { EmptyView() }
-        .pickerStyle(.inline)
+        // No Compact / Expanded rows (owner 2026-12-08: "remove that option inside this menu"): the
+        // round mode button at the top right switches them.
     }
 
     @ViewBuilder private func item(_ action: NewsMenuAction) -> some View {
