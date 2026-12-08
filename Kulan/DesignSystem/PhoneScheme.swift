@@ -116,7 +116,17 @@ enum SearchFieldFill {
         field.addAction(UIAction { [weak field, weak owned] _ in
             guard let field, let owned else { return }
             apply(owned, to: field)
-        }, for: [.editingDidBegin, .editingDidEnd])
+        }, for: [.editingDidBegin])
+        // ⛔ NOT MID-CLOSE (owner 2026-12-08, News: "I tap the search bar, then X, the keyboard goes
+        // and the X button's pill stays on the search bar"). Standing the system background down
+        // while the bar is still animating its X away left that X's glass behind. The grey comes back
+        // once the bar has settled.
+        field.addAction(UIAction { [weak field, weak owned] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard let field, let owned, !field.isEditing else { return }
+                apply(owned, to: field)
+            }
+        }, for: [.editingDidEnd])
         objc_setAssociatedObject(field, &key, owned, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         apply(owned, to: field)
     }
