@@ -114,6 +114,12 @@ actor LinkPreviewService {
             if let link = Self.storyLink(in: url) {
                 return await Self.storyDraft(url: url, id: link.id, handle: link.handle)
             }
+            // A shared sticker set (owner 2026-12-08: the site's card said "0 stickers" with our logo).
+            // Built from the set itself: its name, its real count, its first stickers in a row.
+            if case .stickerSet(let n)? = KulanApp.route(from: url) {
+                if let d = await Self.stickerSetDraft(url: url, name: n) { return d }
+                return await Self.fetch(url)
+            }
             if let vid = Self.youtubeID(in: url), let yt = await Self.youtubeDraft(url: url, id: vid) {
                 return yt
             }
@@ -243,6 +249,44 @@ actor LinkPreviewService {
             ? GroupDirectory.followersLine(ChannelCountBias.visitorCount(g.cid, memberCount: g.memberCount, followerCount: g.followerCount))
             : "\(n) member\(n == 1 ? "" : "s")"
         return LinkDraft(url: url, title: g.title, desc: line, image: photo)
+    }
+
+    @MainActor private static func stickerSetDraft(url: URL, name: String) async -> LinkDraft? {
+        guard let set = try? await SharedStickerSets.shared.open(name: name), set.isLive else { return nil }
+        var stills: [UIImage] = []
+        for item in set.items.prefix(4) {
+            guard let st = StickerSets.shared.sticker(for: item),
+                  let img = await StickerMediaCache.shared.still(for: st, small: false, pixels: 256) else { continue }
+            stills.append(img)
+        }
+        let n = set.items.count
+        var line = "\(n) sticker\(n == 1 ? "" : "s")"
+        if !set.ownerName.isEmpty { line += " · by \(set.ownerName)" }
+        return LinkDraft(url: url, title: set.title, desc: line, image: stickerRow(stills))
+    }
+
+    /// Up to four stickers side by side on the dark card grey (the card travels as a JPEG: no clear).
+    private static func stickerRow(_ stills: [UIImage]) -> UIImage? {
+        guard !stills.isEmpty else { return nil }
+        let side: CGFloat = 200, gap: CGFloat = 24, pad: CGFloat = 40
+        let count = CGFloat(stills.count)
+        let size = CGSize(width: max(800, pad * 2 + count * side + (count - 1) * gap), height: side + pad * 2)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor(white: 0.11, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let rowW = count * side + (count - 1) * gap
+            var x = (size.width - rowW) / 2
+            for img in stills {
+                let s = img.size
+                let k = min(side / max(s.width, 1), side / max(s.height, 1))
+                let w = s.width * k, h = s.height * k
+                img.draw(in: CGRect(x: x + (side - w) / 2, y: pad + (side - h) / 2, width: w, height: h))
+                x += side + gap
+            }
+        }
     }
 
     /// The story in one of OUR story links: fariin.com/<username>/s/<id>, or the older /s/<id>.

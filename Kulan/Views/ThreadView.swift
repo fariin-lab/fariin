@@ -6984,6 +6984,12 @@ struct ThreadView: View {
                 }
                 if openGroupLink(u) { return }
                 if openStoryLink(u, rowId: id) { return }
+                // A sticker set's card opens the set in the app (owner 2026-12-08: it opened the browser).
+                if case .stickerSet(let name)? = KulanApp.route(from: u) {
+                    inputFocused = false
+                    SharedStickerSetDoor.present(name: name, loaded: nil)
+                    return
+                }
                 WebLink.open(u)   // the in-app Safari sheet, not a trip out to Safari
             },
             onTapLinkProfile: { id in
@@ -16399,6 +16405,10 @@ struct MessageBubble: View, Equatable {
         // door as `routeThreadURL` on the UIKit rows.
         if case .call(let key)? = KulanApp.route(from: url) {
             CallLinkDoor.open(key: key)
+            return .handled
+        }
+        if case .stickerSet(let name)? = KulanApp.route(from: url) {
+            SharedStickerSetDoor.present(name: name, loaded: nil)
             return .handled
         }
         // A story link: the story, same as `routeThreadURL`. Not found falls back to the confirm.
