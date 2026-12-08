@@ -1863,8 +1863,8 @@ enum NewsListRow: Hashable {
                 NewsOpenRouter.share(p, surface: surface, from: from)
             },
             onShowInChat: { [weak self] in
-                guard let self else { return }
-                NewsOpenRouter.openPost(p, surface: surface, push: self.router.push)
+                guard let self, let router = self.router else { return }
+                NewsOpenRouter.openPost(p, surface: surface, push: router.push)
             })
     }
 
