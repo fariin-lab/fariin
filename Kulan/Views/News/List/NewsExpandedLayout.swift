@@ -509,6 +509,17 @@ enum NewsPinchMath {
         return base * (1 + sign * band * (1 - exp(-(abs(p) - 1))))
     }
 
+    /// ⛔ THE LIST NEVER GROWS PAST THE SCREEN (owner 2026-12-08: "zoom in and out is not working
+    /// well", the whole list scaled past both edges). What the fingers see now: spreading leaves the
+    /// list at its size (the switch itself is the answer), pinching in shrinks it a little, at most
+    /// 6 %, easing in. `ratio` is measured from the last switch, so a new mode starts at 1.
+    static let shrinkMax: CGFloat = 0.06
+    static func feedback(ratio: CGFloat) -> CGFloat {
+        let p = progress(ratio: ratio)
+        guard p < 0 else { return 1 }
+        return 1 - shrinkMax * tanh(-p)
+    }
+
     /// The mode a crossing asks for, nil inside the range.
     static func target(progress p: CGFloat) -> NewsDisplayMode? {
         if p >= 1 { return .expanded }

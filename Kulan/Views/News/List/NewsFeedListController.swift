@@ -195,6 +195,8 @@ enum NewsListRow: Hashable {
     /// Where the pinch's fold left the list: the field comes back only if the list still rests there.
     private var pinchFoldY: CGFloat?
     private var pinchScale: CGFloat = 1
+    /// The fingers' ratio at the last mode switch of this pinch: the feedback is measured from it.
+    private var pinchBase: CGFloat = 1
     private var pinchLink: CADisplayLink?
     private var pinchReleaseStart: CFTimeInterval = 0
     private var pinchReleaseFrom: CGFloat = 1
@@ -2818,19 +2820,25 @@ enum NewsListRow: Hashable {
             cancelLongPresses()
             pinchFolded = false
             pinchFoldY = nil
+            pinchBase = 1
             foldSearchForPinch()
         case .changed:
             let p = NewsPinchMath.progress(ratio: g.scale)
-            if !NewsMotion.reduceMotion { setPinchScale(NewsPinchMath.scale(ratio: g.scale)) }
             if pinchArmed, let target = NewsPinchMath.target(progress: p) {
                 // One switch per crossing; it re-arms once the fingers come back inside half way.
                 pinchArmed = false
                 if target != mode {
+                    pinchBase = g.scale   // the new mode starts at its own size
                     switchMode(target, animated: true)
                     onModeChange(target)
                 }
             } else if !pinchArmed, abs(p) < NewsPinchMath.rearm {
                 pinchArmed = true
+            }
+            if !NewsMotion.reduceMotion {
+                // Eases toward the new base rather than jumping to it.
+                let want = NewsPinchMath.feedback(ratio: g.scale / max(0.0001, pinchBase))
+                setPinchScale(pinchScale + (want - pinchScale) * 0.35)
             }
         case .ended, .cancelled, .failed:
             releasePinch()
