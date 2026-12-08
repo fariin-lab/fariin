@@ -3442,6 +3442,10 @@ struct StoryViewer: View {
                     // ⛔ NOT ON FARIIN'S STORIES — owner 2026-10-17: a swipe up on an official story
                     // (no reply bar, only its button) opened the keyboard for a hidden field.
                     if let a = currentStory?.authorUid, OfficialChannel.isOfficial(a) { return }
+                    // ⛔ NOR ON A CHANNEL'S STORY (owner 2026-12-08: "channel story, scroll up, the
+                    // keyboard opens"): its foot row is views, reposts, likes and Share, no reply.
+                    if let id = currentStory?.id, ChannelStoryFooter.info(id) != nil { return }
+                    if let g = currentStory?.groupId, Conversation.Right.isChannel(g) || ChannelFollows.shared.follows(g) { return }
                     if translation > 40 || velocity > 300 {
                         NotificationCenter.default.post(name: .init("focusStoryReply"), object: nil)
                     }
