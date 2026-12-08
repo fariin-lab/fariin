@@ -149,10 +149,36 @@ struct NewsToast: Identifiable, Equatable {
     /// For you shown (segment selected, page appeared, app back with it on screen).
     func appear() {
         visible = true
-        guard ensureAccount() != nil else { return }
+        guard ensureAccount() != nil else {
+            retryAppear()
+            return
+        }
         NewsInterestsStore.shared.load()
         NewsAPI.warm()
         runOpenRule()
+    }
+
+    /// ⛔ THE FIRST OPEN WAITED FOREVER (owner 2026-12-08: "skeleton the first time is not ending,
+    /// it runs a lifetime if I don't refresh"). On a fresh launch the page appears before News is
+    /// known to be on for me (the features doc) or before sign-in is back, so `appear` found no
+    /// account and nothing ever asked again; only a pull did. Ask again every half second while the
+    /// page stays up, for 30 s.
+    @ObservationIgnored private var appearRetryTask: Task<Void, Never>?
+
+    private func retryAppear() {
+        guard appearRetryTask == nil else { return }
+        appearRetryTask = Task { @MainActor [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, self.visible else { break }
+                if self.ensureAccount() != nil {
+                    self.appearRetryTask = nil
+                    self.appear()
+                    return
+                }
+            }
+            self?.appearRetryTask = nil
+        }
     }
 
     /// For you no longer on screen (another segment, page left). The page calls this.

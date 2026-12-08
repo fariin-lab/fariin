@@ -160,7 +160,14 @@ import FirebaseFirestore
 
     /// The page is on screen with Added selected: restore the disk copy once, then revalidate.
     func appear() {
-        guard NewsFeature.isOn, let me = Auth.auth().currentUser?.uid else { return }
+        guard NewsFeature.isOn, let me = Auth.auth().currentUser?.uid else {
+            // Fresh launch before News is known on / sign-in is back (owner 2026-12-08, the skeleton
+            // that never ended): ask again every half second while the page is up, for 30 s.
+            wantsAppear = true
+            retryAppear()
+            return
+        }
+        wantsAppear = false
         if uid != me { resetForAccount(me) }
         visible = true
         writesRefused = false
@@ -179,7 +186,27 @@ import FirebaseFirestore
 
     /// The page left the screen (or Added was deselected): no foreground revalidation until it is
     /// back, and a mark waiting for its timer goes now.
+    @ObservationIgnored private var wantsAppear = false
+    @ObservationIgnored private var appearRetryTask: Task<Void, Never>?
+
+    private func retryAppear() {
+        guard appearRetryTask == nil else { return }
+        appearRetryTask = Task { @MainActor [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, self.wantsAppear else { break }
+                if NewsFeature.isOn, Auth.auth().currentUser != nil {
+                    self.appearRetryTask = nil
+                    self.appear()
+                    return
+                }
+            }
+            self?.appearRetryTask = nil
+        }
+    }
+
     func disappear() {
+        wantsAppear = false
         visible = false
         flushMark()
         // News was switched off while on screen: the mark document is not followed any more.
