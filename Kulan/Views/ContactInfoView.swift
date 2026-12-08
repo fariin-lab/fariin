@@ -640,7 +640,7 @@ struct ContactInfoView: View {
         // concept, so this is now a plain card and takes the plain card's 8pt run-up — the same one
         // Notes and Settings above it use — instead of the taller inset a headed section gets. The
         // Groups section below still has its title outside its card and still gets the 12.
-        if !media.isEmpty || mediaHint > 0 {
+        if !media.isEmpty || mediaHint > 0, !ProfileTabsGate.isOn {
             mediaCard.padding(.top, 8)
         }
         if !isSelf && Flags.groupsEnabled {
@@ -655,6 +655,13 @@ struct ContactInfoView: View {
         }
         // Blocking or reporting yourself is not a thing a preview should offer.
         if !isSelf && !isPreview { dangerCard.padding(.top, 8) }
+        // The tabbed shared content, last on the page (owner 2026-12-08, @nan only).
+        if ProfileTabsGate.isOn && !isPreview {
+            ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
+                               onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
+                               onSeeAll: { showAllMedia = true })
+                .padding(.top, 12)
+        }
     }
 
     // Block / Report always VISIBLE at the bottom of the profile (the reference app pattern, user

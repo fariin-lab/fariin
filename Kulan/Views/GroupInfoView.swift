@@ -637,7 +637,7 @@ struct GroupInfoView: View {
             // storage rows with Muted, what kind of channel it is, then Unfollow / Report.
             aboutCard
             followerStorageCard
-            if showsMediaCard {
+            if showsMediaCard, !ProfileTabsGate.isOn {
                 ProfileMediaCard(cid: cid, media: media, hint: mediaHint, cardColor: cardColor,
                                  onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
                                  onSeeAll: { showAllMedia = true })
@@ -645,6 +645,7 @@ struct GroupInfoView: View {
             // Similar Channels (owner 2026-10-31): hidden until there are some.
             SimilarChannelsSection(cid: cid, cardColor: cardColor)
             exitCard
+            if ProfileTabsGate.isOn { profileTabs }
         } else {
             memberCards
         }
@@ -797,7 +798,7 @@ struct GroupInfoView: View {
         settingsCard
         // The bubble cloud is the admin panel's call (config/features memberCloud), live.
         if Flags.memberCloud(for: cid), !membersHidden, !isChannel { memberCloudCard }
-        if showsMediaCard {
+        if showsMediaCard, !ProfileTabsGate.isOn {
             ProfileMediaCard(cid: cid, media: media, hint: mediaHint, cardColor: cardColor,
                              onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
                              onSeeAll: { showAllMedia = true })
@@ -806,6 +807,15 @@ struct GroupInfoView: View {
         // Members between All Media and the red rows (owner's mockup 2026-10-19).
         if !membersHidden, !isChannel { membersSection }   // a channel shows followers, not members
         exitCard
+        if ProfileTabsGate.isOn { profileTabs }
+    }
+
+    /// The tabbed shared content, last on the page (owner 2026-12-08, @nan only: `ProfileTabsSection`).
+    private var profileTabs: some View {
+        ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
+                           onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
+                           onSeeAll: { showAllMedia = true })
+            .padding(.top, 4)
     }
 
     // MARK: Header
