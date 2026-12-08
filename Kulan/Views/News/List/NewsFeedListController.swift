@@ -953,6 +953,8 @@ enum NewsListRow: Hashable {
             // from Undo: rows enter and leave on the 0.4 s no-bounce spring (SPEC 6.4 step 6).
             // Reduce Motion: no slide, the rows simply take their places.
             returningIds.formUnion(returning)
+            // A post back from Undo may be hidden again: its next panel gets its own lens-in.
+            lensPlayed.subtract(returning)
             avatarReturnIds.formUnion(returning)
             if NewsMotion.reduceMotion {
                 applyRows(animated: false, preserve: true)

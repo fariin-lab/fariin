@@ -39,7 +39,7 @@ final class NewsHiddenCell: UICollectionViewCell {
     /// Shows `state`. True when a NEW panel was made (the caller plays its lens-in once).
     @discardableResult
     func show(_ state: NewsHiddenState) -> Bool {
-        if let panel, panel.state.post.id == state.post.id {
+        if let panel, panel.state.post.id == state.post.id, !panel.hasLeft {
             panel.update(state, animated: true)
             return false
         }

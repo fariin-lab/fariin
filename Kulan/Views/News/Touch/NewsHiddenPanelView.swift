@@ -305,6 +305,11 @@ final class NewsHiddenPanelView: UIView {
     /// ANIMATIONS 12.12 / 12.13: the card fades from where it is NOW (its presented opacity and scale,
     /// even mid lens-in) over 0.16 s easeOut, then `completion` (the list removes the row on
     /// `NewsMotion.rows`).
+    /// The card has faded out (`playLeave` ran: Undo, or the panel leaving). A panel like that is
+    /// never shown again; the cell makes a fresh one (owner 2026-12-08: Not interested, Undo, Not
+    /// interested again left an empty space where the faded panel was reused).
+    var hasLeft: Bool { card.alpha < 0.01 && card.layer.animationKeys()?.isEmpty != false }
+
     func playLeave(completion: @escaping () -> Void) {
         let shown = card.layer.presentation()
         let alphaNow = CGFloat(shown?.opacity ?? Float(card.alpha))
