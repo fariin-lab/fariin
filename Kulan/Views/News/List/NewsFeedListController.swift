@@ -1894,7 +1894,11 @@ enum NewsListRow: Hashable {
                 faceCopy = copy
             } else {
                 // Not loaded yet: the face as drawn now (its placeholder).
-                faceCopy = face.snapshotView(afterScreenUpdates: false)
+                // (A face hidden by the lift is drawn showing, as the row below.)
+                let faceAlpha = face.alpha
+                face.alpha = 1
+                faceCopy = face.snapshotView(afterScreenUpdates: faceAlpha < 0.01)
+                face.alpha = faceAlpha
             }
             faceCopy?.frame = CGRect(x: faceX, y: m.avatarY, width: m.avatar, height: m.avatar)
         }
@@ -1910,9 +1914,14 @@ enum NewsListRow: Hashable {
             return UITargetedPreview(view: cell, parameters: params)
         }
         // Snapshot with the real row showing (it is hidden while the menu is up, see below).
+        // ⛔ OWNER 2026-12-08 (screen recording: "when long press then remove my finger the post
+        // disappears for seconds"). The menu's DISMISSAL asks for this preview again while the row
+        // is still hidden from the lift; a snapshot without screen updates copies the last drawn
+        // frame, which is the HIDDEN row, so the card flew back empty (face only) and the real row
+        // stayed hidden until that flight ended. A hidden row is redrawn first.
         let wasHidden = cell.alpha
         cell.alpha = 1
-        let snapView = cell.snapshotView(afterScreenUpdates: false)
+        let snapView = cell.snapshotView(afterScreenUpdates: wasHidden < 0.01)
         cell.alpha = wasHidden
         guard let faceCopy, let snap = snapView else {
             return UITargetedPreview(view: cell, parameters: params)
