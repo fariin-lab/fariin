@@ -149,6 +149,10 @@ struct ChannelFollowerBar: View {
             Menu {
                 Button("Remove from News", role: .destructive) { setNews(add: false) }
             } label: { ChannelViewerBar.round(asset: "ic_stories_stack_fill") }
+            // Owner 2026-12-08 "where's add news button": the menu's own style left an empty spot.
+            // Plain + no indicator, as the app's other round glass menus (AttachFilesPage, viewer Save).
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
             .accessibilityLabel("In News")
         case .chats:
             Menu {
@@ -157,6 +161,8 @@ struct ChannelFollowerBar: View {
                     Text("Leaves Chats, stays in News")
                 }
             } label: { ChannelViewerBar.round(asset: "ic_stories_stack") }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
             .accessibilityLabel("News options")
         }
     }
