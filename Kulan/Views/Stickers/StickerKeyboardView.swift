@@ -1531,7 +1531,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         if popularShelf, popularStripButton.superview !== strip { strip.addSubview(popularStripButton) }
         layoutStrip()
         markedStrip = -1
-        if popularOn { markPopular() } else { markStrip(0) }
+        // The tab of the shelf at the top of the grid: a set shown alone keeps its own tab marked.
+        if popularOn { markPopular() } else { markStrip(stripIndex(grid.indexPathsForVisibleItems.min()?.section ?? 0)) }
     }
 
     /// The 16 pt grey circle with a white ring and a white plus, at a strip icon's bottom right.
