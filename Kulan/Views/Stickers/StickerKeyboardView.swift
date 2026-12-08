@@ -193,6 +193,26 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     private let height: CGFloat
     private var sections: [Section] = []
+    /// ⛔ ONE OF MY SETS ALONE (owner 2026-12-08: "when I make a new set and add stickers, show only
+    /// the stickers I added, not the other ones"). Its strip tab shows that set and nothing under it;
+    /// any other tab brings the whole list back. `allSections` is every shelf, the strip's list;
+    /// `sections` is what the grid shows.
+    private var allSections: [Section] = []
+    private var focusKey: String?
+
+    private func shownSections(_ all: [Section]) -> [Section] {
+        guard let k = focusKey else { return all }
+        let one = all.filter { $0.shelf.key == k }
+        if one.isEmpty { focusKey = nil; return all }
+        return one
+    }
+
+    /// The strip tab of the grid's section `sec`.
+    private func stripIndex(_ sec: Int) -> Int {
+        guard sections.indices.contains(sec) else { return sec }
+        let k = sections[sec].shelf.key
+        return allSections.firstIndex { $0.shelf.key == k } ?? sec
+    }
     // ⛔ ONE PEN, NOT AN EDIT PER SHELF — owner 2026-10-17: a small pen beside the tabs; tapping it
     // makes every sticker in Recently Used and Favorites selectable at once, then Delete.
     private var editing = false
@@ -1281,7 +1301,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             s.append(Section(shelf: .shared(st), stickers: st.items.compactMap { StickerSets.shared.sticker(for: $0) }))
         }
         for p in store.packs { s.append(Section(shelf: .pack(p), stickers: p.stickers, preview: !store.isAdded(p.id))) }
-        sections = s
+        allSections = s
+        sections = shownSections(s)
         let anyMine = !recents.isEmpty || !favorites.isEmpty || mySets.contains { !$0.items.isEmpty }
         editButton.isHidden = !anyMine || !stickersOn || !AppFeatures.stickerEdit
         if editing && !anyMine { endEditing() }
@@ -1411,6 +1432,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     /// The pack just added, now in full, at the top of the grid.
     private func scrollToPack(_ id: String) {
+        focusKey = nil
         reload()
         grid.layoutIfNeeded()
         guard let sec = sections.firstIndex(where: { if case .pack(let p) = $0.shelf { return p.id == id }; return false })
@@ -1435,7 +1457,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private func buildStrip() {
         stripButtons.forEach { $0.removeFromSuperview() }
         stripButtons = []
-        for (i, sec) in sections.enumerated() {
+        for (i, sec) in allSections.enumerated() {
             let b = UIButton(type: .system)
             b.tag = i
             b.tintColor = .secondaryLabel
@@ -1592,7 +1614,16 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             setShowingPopular(false)
             markedStrip = -1
         }
-        scrollToSection(b.tag)
+        guard allSections.indices.contains(b.tag) else { return }
+        let shelf = allSections[b.tag].shelf
+        let focus: String? = shelf.setId != nil ? shelf.key : nil
+        if focus != focusKey {
+            focusKey = focus
+            sections = shownSections(allSections)
+            grid.reloadData()
+            grid.layoutIfNeeded()
+        }
+        scrollToSection(sections.firstIndex { $0.shelf.key == shelf.key } ?? 0)
     }
 
     /// The Popular icon in the strip (SPEC 17.5): the popular stickers in the grid's place.
@@ -1670,12 +1701,17 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private func playSetEntranceIfNeeded() {
         let sets = StickerSets.shared
         guard let id = sets.freshSetId, window != nil, stickersOn,
-              let sec = sections.firstIndex(where: { $0.shelf.setId == id }),
-              stripButtons.indices.contains(sec) else { return }
+              let tab = allSections.firstIndex(where: { $0.shelf.setId == id }),
+              stripButtons.indices.contains(tab) else { return }
         sets.freshSetId = nil
-        let b = stripButtons[sec]
+        let b = stripButtons[tab]
         strip.layoutIfNeeded()
-        scrollToSection(sec)
+        // A new set opens alone (owner 2026-12-08), as a tap on its tab does.
+        focusKey = allSections[tab].shelf.key
+        sections = shownSections(allSections)
+        grid.reloadData()
+        grid.layoutIfNeeded()
+        scrollToSection(sections.firstIndex { $0.shelf.setId == id } ?? 0)
         b.alpha = 0
         if UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.25) { b.alpha = 1 }
@@ -1731,14 +1767,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         } else if grid.numberOfItems(inSection: sec) > 0 {
             grid.scrollToItem(at: ip, at: .top, animated: false)
         }
-        markStrip(sec)
+        markStrip(stripIndex(sec))
     }
 
     func scrollViewDidScroll(_ sv: UIScrollView) {
         guard sv === grid else { return }
         VideoStickerEngine.shared.noteScroll(sv)   // a fast fling holds video frames (2026-12-01)
         let top = grid.indexPathsForVisibleItems.min()
-        if let s = top?.section { markStrip(s) }
+        if let s = top?.section { markStrip(stripIndex(s)) }
         // ⛔ THE TABS AND THE PACK STRIP GET OUT OF THE WAY — owner 2026-10-17: scrolling into the
         // stickers hides them, scrolling back shows them. Only a drag moves them, so a layout pass or
         // the strip's own jump never flickers them.
