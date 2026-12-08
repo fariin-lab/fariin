@@ -4,7 +4,8 @@ import UIKit
 // ⛔ owner 2026-12-01 (sticker sets, vsticker SETS-SPEC 3.5): one set's own page, opened from its
 // shelf title "<name> ›" in the panel. Four stickers a row; a tap sends it and closes the page (like
 // the pack sheet). Edit: the stickers as a list with drag handles to reorder, tap to pick, and a foot
-// bar with Remove and Set as Cover (one picked). Rename and Delete Set under the grid.
+// bar with Remove and Set as Cover (one picked). 2026-12-08: the reference pack sheet: half height, "…" menu
+// (Edit, Share Link, Stop Sharing, Rename, Delete Set), five a row, one big Share Stickers button.
 // Choose Cover (the strip icon's menu) opens the same page in a pick mode: one tap = the cover.
 // Removing never deletes a sticker: a made one left in no list goes to Saved ("Kept in Saved").
 
@@ -30,7 +31,9 @@ import UIKit
         box.vc = host
         host.modalPresentationStyle = .pageSheet
         if let sp = host.sheetPresentationController {
-            sp.detents = [.large()]
+            // Half height first, drag for the rest (owner 2026-12-08: "redesign completely, exactly
+            // like the reference app": its pack sheet opens part way).
+            sp.detents = chooseCover ? [.large()] : [.medium(), .large()]
             sp.prefersGrabberVisible = true
             sp.preferredCornerRadius = 26
         }
@@ -67,7 +70,7 @@ struct StickerSetPage: View {
                 } else {
                     grid(model)
                 }
-                if editing { editBar(model) }
+                if editing { editBar(model) } else if !chooseCover, !model.items.isEmpty { bottomButton(model) }
             } else {
                 Spacer()
             }
@@ -85,12 +88,20 @@ struct StickerSetPage: View {
         .onChange(of: model == nil) { _, gone in if gone { onClose(nil) } }
     }
 
+    /// ⛔ THE REFERENCE APP'S PACK SHEET (owner 2026-12-08): X at the left, the set's name centred
+    /// with its count under it, a round "…" at the right holding every action. Editing: Done.
     private var header: some View {
         ZStack {
-            Text(chooseCover ? "Choose Cover" : (model?.name ?? ""))
-                .font(.system(size: 17, weight: .semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 80)
+            VStack(spacing: 1) {
+                Text(chooseCover ? "Choose Cover" : (model?.name ?? ""))
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                if !chooseCover, let n = model?.items.count, n > 0 {
+                    Text(n == 1 ? "1 sticker" : "\(n) stickers")
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 80)
             HStack {
                 Button { onClose(nil) } label: {
                     Image("ic_close").renderingMode(.template).resizable().scaledToFit()
@@ -101,12 +112,23 @@ struct StickerSetPage: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
                 Spacer()
-                if !chooseCover, model?.items.isEmpty == false {
-                    Button(editing ? "Done" : "Edit") {
-                        withAnimation(.easeInOut(duration: 0.2)) { editing.toggle(); picked = [] }
+                if editing {
+                    Button("Done") {
+                        withAnimation(.easeInOut(duration: 0.2)) { editing = false; picked = [] }
                     }
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.primary)
+                } else if !chooseCover, let model {
+                    Menu { moreItems(model) } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 30, height: 30)
+                            .liquidGlass(Circle(), interactive: true)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("More")
                 }
             }
         }
@@ -114,11 +136,46 @@ struct StickerSetPage: View {
         .frame(height: 56).padding(.top, 8)
     }
 
+    /// Everything the old foot row and Edit held, in one menu.
+    @ViewBuilder private func moreItems(_ model: StickerSetModel) -> some View {
+        if !model.items.isEmpty {
+            Button { withAnimation(.easeInOut(duration: 0.2)) { editing = true; picked = [] } } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+            Button { StickerSetShareActions.share(model) } label: {
+                Label("Share Link", systemImage: "square.and.arrow.up")
+            }
+            if SharedStickerSets.shared.myLinks[model.id] != nil {
+                Button(role: .destructive) { StickerSetShareActions.stop(model) } label: {
+                    Label("Stop Sharing", systemImage: "xmark.circle")
+                }
+            }
+        }
+        Button { rename(model) } label: { Label("Rename", systemImage: "character.cursor.ibeam") }
+        Divider()
+        Button(role: .destructive) { confirmDelete(model) } label: { Label("Delete Set", systemImage: "trash") }
+    }
+
+    /// The one big button at the foot, the reference sheet's "Add N Stickers" place: our set's
+    /// share. Full width, the app's action colour.
+    private func bottomButton(_ model: StickerSetModel) -> some View {
+        Button { StickerSetShareActions.share(model) } label: {
+            Text("Share Stickers")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.onFariinAction)
+                .frame(maxWidth: .infinity).frame(height: 50)
+                .background(Capsule().fill(Color.fariinAction))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+    }
+
     // MARK: Grid (send, or pick the cover)
 
     private func grid(_ model: StickerSetModel) -> some View {
         ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(76), spacing: 12), count: 4), spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
                 ForEach(model.items, id: \.r) { item in
                     let s = sets.sticker(for: item)
                     Button {
@@ -132,7 +189,7 @@ struct StickerSetPage: View {
                         }
                     } label: {
                         ZStack(alignment: .bottomTrailing) {
-                            StickerStillRep(sticker: s, side: 76).frame(width: 76, height: 76)
+                            StickerStillRep(sticker: s, side: 64).frame(width: 64, height: 64)
                             if chooseCover, model.coverRef == item.r {
                                 Image("ic_check_small").renderingMode(.template).resizable()
                                     .frame(width: 12, height: 12).foregroundStyle(Color.onFariinAction)
@@ -145,33 +202,8 @@ struct StickerSetPage: View {
                     .accessibilityLabel(s.map { "Sticker \($0.emoji)" } ?? "Sticker not available")
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            if !chooseCover { footer(model) }
+            .padding(.horizontal, 12).padding(.vertical, 8)
         }
-    }
-
-    private func footer(_ model: StickerSetModel) -> some View {
-        HStack(spacing: 32) {
-            // Owner 2026-12-04: share a set by link (fariin.com/addstickers/<name>).
-            if !model.items.isEmpty {
-                if SharedStickerSets.shared.myLinks[model.id] != nil {
-                    Menu("Share") {
-                        Button("Share Link") { StickerSetShareActions.share(model) }
-                        Button("Stop Sharing", role: .destructive) { StickerSetShareActions.stop(model) }
-                    }
-                    .foregroundStyle(Color.fariinAction)
-                } else {
-                    Button("Share") { StickerSetShareActions.share(model) }
-                        .foregroundStyle(Color.fariinAction)
-                }
-            }
-            Button("Rename") { rename(model) }
-                .foregroundStyle(.primary)
-            Button("Delete Set") { confirmDelete(model) }
-                .foregroundStyle(.red)
-        }
-        .font(.system(size: 17))
-        .padding(.top, 24).padding(.bottom, 32)
     }
 
     // MARK: Edit (reorder, pick, remove, cover)
