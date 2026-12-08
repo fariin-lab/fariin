@@ -451,6 +451,9 @@ struct DiscoverChannelsView: View {
         .listStyle(.plain)
         // ⛔ AT THE TOP, ALWAYS SHOWN (owner 2026-11-10; 2026-12-03 picture: one word, "Search").
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        // The chat list's own grey field (owner 2026-12-08: "search bar make it grey, exactly the
+        // one the chat list or stories use").
+        .searchFieldOwnsFill()
         .navigationTitle("Explore")
         .navigationBarTitleDisplayMode(.inline)
         // The switch rides under the search field, pinned while the rows scroll under it (the
@@ -468,18 +471,19 @@ struct DiscoverChannelsView: View {
         }
     }
 
-    /// ⛔ THE iOS SWITCH, NOT A DRAWN ONE (owner 2026-11-12): the system segmented control, which
-    /// iOS 26 draws as liquid glass. Out of the bar since 2026-12-03: full width under the search field.
+    /// ⛔ THE ALL MEDIA / CHAT FOLDERS BAR (owner 2026-12-08: "make it the one All Media or folders
+    /// use, exactly like that"), was the system segmented control (2026-11-12). Full width under the
+    /// search field.
     private var tabSwitch: some View {
-        Picker("Show", selection: $tab) {
-            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.large)
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        let all = Tab.allCases
+        let index = all.firstIndex(of: tab) ?? 0
+        return MediaTabBar(titles: all.map(\.rawValue),
+                           selection: Binding(get: { index },
+                                              set: { i in if all.indices.contains(i) { tab = all[i] } }),
+                           progress: CGFloat(index),
+                           animatesProgress: true)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
     }
 
     @ToolbarContentBuilder private var exploreToolbar: some ToolbarContent {
