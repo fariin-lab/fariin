@@ -88,6 +88,8 @@ enum SearchFieldFill {
         let fill = CALayer()
         var watch: NSKeyValueObservation?
         var traits: Any?
+        /// The bar is animating its search closed: the system background stays until it settles.
+        var closing = false
     }
 
     static func own(_ field: UISearchTextField) {
@@ -122,8 +124,10 @@ enum SearchFieldFill {
         // while the bar is still animating its X away left that X's glass behind. The grey comes back
         // once the bar has settled.
         field.addAction(UIAction { [weak field, weak owned] _ in
+            owned?.closing = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let field, let owned, !field.isEditing else { return }
+                guard let field, let owned else { return }
+                owned.closing = false
                 apply(owned, to: field)
             }
         }, for: [.editingDidEnd])
@@ -138,7 +142,7 @@ enum SearchFieldFill {
         // needed at REST, where the back swipe used to drop the system one; a field being typed in
         // is never on a page being swiped away. So the system background comes back for the edit
         // and our grey steps aside, and both go back the moment editing ends.
-        let searching = field.isEditing
+        let searching = field.isEditing || owned.closing
         if searching {
             if field.borderStyle != .roundedRect { field.borderStyle = .roundedRect }
         } else {
