@@ -18,25 +18,23 @@ final class NewsQuoteCardTests: XCTestCase {
 
     func testTextOnlyHeights() {
         // 12 + header 20 + (4 + lines x 20) + 12
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 0, picture: false), 44)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 1, picture: false), 68)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 2, picture: false), 88)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 3, picture: false), 108)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 9, picture: false), 108, "three lines at most")
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 0, picture: false, width: 320), 44)
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 1, picture: false, width: 320), 68)
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 3, picture: false, width: 320), 108)
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 5, picture: false, width: 320), 148)
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 9, picture: false, width: 320), 148, "five lines at most")
     }
 
     func testPictureHeights() {
-        // max(72, words) + 20: the picture holds the card up to two lines, three lines push it.
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 0, picture: true), 92)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 1, picture: true), 92)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 2, picture: true), 92)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 3, picture: true), 104)
-        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 9, picture: true), 104)
+        // Owner's pick 2026-12-08: the picture under the words, inner width at 16:9 (296 -> 167).
+        XCTAssertEqual(NewsQuoteCardPlan.pictureHeight(width: 320), 167)
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 0, picture: true, width: 320), 44 + 10 + 167)
+        XCTAssertEqual(NewsQuoteCardPlan.height(lines: 2, picture: true, width: 320), 88 + 10 + 167)
     }
 
     // MARK: The measured plan
 
-    func testCardBShortText() {
+    func testCardTextOnlyShortText() {
         let p = NewsQuoteParts.cardPlan(quote(text: "Rain."), width: 320)
         XCTAssertNil(p.picture)
         XCTAssertEqual(p.size, CGSize(width: 320, height: 68))
@@ -47,33 +45,27 @@ final class NewsQuoteCardTests: XCTestCase {
         XCTAssertEqual(p.body, CGRect(x: 12, y: 36, width: 296, height: 20))
     }
 
-    func testCardBLongTextStopsAtThreeLines() {
+    func testLongTextStopsAtFiveLines() {
         let p = NewsQuoteParts.cardPlan(quote(text: long), width: 320)
-        XCTAssertEqual(p.size.height, 108)
-        XCTAssertEqual(p.body?.height, 60)
+        XCTAssertEqual(p.size.height, 148)
+        XCTAssertEqual(p.body?.height, 100)
     }
 
-    func testCardBNoWordsIsHeaderOnly() {
-        let p = NewsQuoteParts.cardPlan(quote(text: "  \n "), width: 320)
+    func testNoWordsIsHeaderOnly() {
+        let p = NewsQuoteParts.cardPlan(quote(text: "  
+ "), width: 320)
         XCTAssertNil(p.body)
         XCTAssertNil(p.bodyAttr)
         XCTAssertEqual(p.size.height, 44)
     }
 
-    func testCardCPictureAtLeft() {
+    func testPictureIsBigUnderTheWords() {
         let p = NewsQuoteParts.cardPlan(quote(text: "Rain.", image: "https://example.com/a.jpg"), width: 320)
-        XCTAssertEqual(p.picture, CGRect(x: 10, y: 10, width: 72, height: 72))
-        XCTAssertEqual(p.size, CGSize(width: 320, height: 92))
-        XCTAssertEqual(p.cornerRadius, 14)
-        XCTAssertEqual(p.avatar, CGRect(x: 92, y: 10, width: 20, height: 20))
-        XCTAssertEqual(p.body, CGRect(x: 92, y: 34, width: 218, height: 20))
-        XCTAssertEqual(p.name.maxX, 310)
-    }
-
-    func testCardCLongTextGrowsPastThePicture() {
-        let p = NewsQuoteParts.cardPlan(quote(text: long, image: "https://example.com/a.jpg"), width: 320)
-        XCTAssertEqual(p.size.height, 104)
-        XCTAssertEqual(p.body?.height, 60)
+        XCTAssertEqual(p.avatar, CGRect(x: 12, y: 12, width: 20, height: 20))
+        XCTAssertEqual(p.body, CGRect(x: 12, y: 36, width: 296, height: 20))
+        XCTAssertEqual(p.picture, CGRect(x: 12, y: 66, width: 296, height: 167))
+        XCTAssertEqual(p.size, CGSize(width: 320, height: 245))
+        XCTAssertEqual(p.cornerRadius, 16)
     }
 
     func testHeightMatchesTheLines() {
@@ -82,11 +74,19 @@ final class NewsQuoteCardTests: XCTestCase {
                 for t in ["", "Rain.", long] {
                     let p = NewsQuoteParts.cardPlan(quote(text: t, image: img), width: w)
                     let lines = Int(((p.body?.height ?? 0) / NewsQuoteCardPlan.pitch).rounded())
-                    XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: lines, picture: img != nil))
+                    XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: lines, picture: img != nil, width: w))
                     XCTAssertEqual(p.size.width, w)
+                    if let r = p.picture { XCTAssertEqual(r.maxY + 12, p.size.height) }
                 }
             }
         }
+    }
+
+    func testHandleShownWhenItFits() {
+        let q = NewsQuote(cid: "c1", mid: "m1", title: "Bites", username: "bites", photo: nil, text: "Rain.",
+                          image: nil, verified: false)!
+        let p = NewsQuoteParts.cardPlan(q, width: 320)
+        XCTAssertTrue(p.nameAttr.string.contains("@bites"))
     }
 
     func testVerifiedNameCarriesTheSeal() {
@@ -111,6 +111,6 @@ final class NewsQuoteCardTests: XCTestCase {
         let p = NewsQuoteParts.cardPlan(quote(text: long), width: 320, maxLines: 1, allowPicture: false)
         XCTAssertNil(p.picture)
         XCTAssertEqual(p.body?.height, 20)
-        XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: 1, picture: false))
+        XCTAssertEqual(p.size.height, NewsQuoteCardPlan.height(lines: 1, picture: false, width: 320))
     }
 }

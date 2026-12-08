@@ -19,17 +19,16 @@ struct NewsStripPlan {
     let cid: String
 }
 
-/// ⛔ THE FULL ROW'S QUOTE CARD (owner 2026-12-03, "B when text only, and when text and image make
-/// it C"). No fill, no accent bar: a thin outline in the system separator grey, rounded continuous.
-/// Header: the quoted channel's round 20 pt photo, its name (15 semibold) and seal. Under it up to
-/// three lines of its words (15, 20 pt lines, "…" at the end).
-///   • B, no picture: 12 pt inside, words 4 pt under the header. Corner 16.
-///   • C, a picture: 10 pt inside, the picture 72 x 72 (corner 10) at the left, 10 pt gap, the
-///     header and words beside it; the card is max(72, words) + 20 tall. Corner 14.
+/// ⛔ THE FULL ROW'S QUOTE CARD (owner 2026-12-08, his pick from a screenshot; replaces the
+/// 2026-12-03 "C" with a 72 pt picture at the left: "why still this cards using small").
+/// No fill, no accent bar: a thin outline in the system separator grey, corner 16, 12 pt inside.
+/// Header: the quoted channel's round 20 pt photo, its name (15 semibold), seal and grey @name.
+/// Under it up to five lines of its words (15, 20 pt lines, "…" at the end). A picture comes LAST,
+/// BIG: the card's whole inner width, 16:9, corner 12, 10 pt under the words.
 /// Every rect is in the card's own coordinates. The row's height and the cell read this one plan.
 struct NewsQuoteCardPlan {
     let size: CGSize
-    /// C only: the quoted post's picture.
+    /// The quoted post's picture, under the words.
     let picture: CGRect?
     let avatar: CGRect
     let name: CGRect
@@ -37,20 +36,17 @@ struct NewsQuoteCardPlan {
     /// nil when the post has no words to show.
     let body: CGRect?
     let bodyAttr: NSAttributedString?
-    var cornerRadius: CGFloat { picture == nil ? NewsQuoteCardPlan.radiusText : NewsQuoteCardPlan.radiusPicture }
+    var cornerRadius: CGFloat { NewsQuoteCardPlan.radius }
 
-    static let padText: CGFloat = 12
-    static let padPicture: CGFloat = 10
-    static let radiusText: CGFloat = 16
-    static let radiusPicture: CGFloat = 14
-    static let pictureSide: CGFloat = 72
-    static let pictureRadius: CGFloat = 10
+    static let pad: CGFloat = 12
+    static let radius: CGFloat = 16
+    static let pictureRadius: CGFloat = 12
     static let pictureGap: CGFloat = 10
     static let avatarSide: CGFloat = 20
     static let avatarGap: CGFloat = 6
     static let bodyGap: CGFloat = 4
     static let pitch: CGFloat = 20
-    static let maxLines = 3
+    static let maxLines = 5
     static var nameFont: UIFont { .systemFont(ofSize: 15, weight: .semibold) }
     static var bodyFont: UIFont { .systemFont(ofSize: 15) }
 
@@ -60,16 +56,19 @@ struct NewsQuoteCardPlan {
         return avatarSide + (n > 0 ? bodyGap + CGFloat(n) * pitch : 0)
     }
 
-    /// The card's height for `lines` of words (capped at three), with or without a picture. Pure.
-    static func height(lines: Int, picture: Bool) -> CGFloat {
+    /// The picture's height in a card `width` wide: the inner width at 16:9, whole points.
+    static func pictureHeight(width: CGFloat) -> CGFloat {
+        round(max(1, width - pad * 2) * 9 / 16)
+    }
+
+    /// The card's height for `lines` of words (capped at five), with or without a picture. Pure.
+    static func height(lines: Int, picture: Bool, width: CGFloat) -> CGFloat {
         let text = textHeight(lines: lines)
-        return picture ? max(pictureSide, text) + padPicture * 2 : text + padText * 2
+        return pad + text + (picture ? pictureGap + pictureHeight(width: width) : 0) + pad
     }
 
     /// The width the words get in a card `width` wide.
-    static func textWidth(_ width: CGFloat, picture: Bool) -> CGFloat {
-        picture ? max(1, width - padPicture * 2 - pictureSide - pictureGap) : max(1, width - padText * 2)
-    }
+    static func textWidth(_ width: CGFloat) -> CGFloat { max(1, width - pad * 2) }
 }
 
 enum NewsQuoteParts {
@@ -89,17 +88,15 @@ enum NewsQuoteParts {
                          allowPicture: Bool = true) -> NewsQuoteCardPlan {
         let w = max(1, width)
         let hasPicture = allowPicture && q.image != nil
-        let pad = hasPicture ? NewsQuoteCardPlan.padPicture : NewsQuoteCardPlan.padText
-        let x = hasPicture ? pad + NewsQuoteCardPlan.pictureSide + NewsQuoteCardPlan.pictureGap : pad
-        let textW = NewsQuoteCardPlan.textWidth(w, picture: hasPicture)
+        let pad = NewsQuoteCardPlan.pad
+        let textW = NewsQuoteCardPlan.textWidth(w)
         let side = NewsQuoteCardPlan.avatarSide
-        let avatar = CGRect(x: x, y: pad, width: side, height: side)
+        let avatar = CGRect(x: pad, y: pad, width: side, height: side)
         let nameFont = NewsQuoteCardPlan.nameFont
         let nameX = avatar.maxX + NewsQuoteCardPlan.avatarGap
-        let nameW = max(1, x + textW - nameX)
+        let nameW = max(1, pad + textW - nameX)
         let nameH = ceil(nameFont.lineHeight)
-        let nameAttr = MessageRowLayout.quoteTitleAttr(q.card.heading, verified: q.verified, font: nameFont,
-                                                       color: ink, width: nameW)
+        let nameAttr = headerAttr(q, font: nameFont, width: nameW)
         let name = CGRect(x: nameX, y: pad + floor((side - nameH) / 2), width: nameW, height: nameH)
         let words = cardWords(q)
         var lines = 0
@@ -111,13 +108,29 @@ enum NewsQuoteParts {
                 font: NewsQuoteCardPlan.bodyFont, pitch: pitch, rtl: NewsCompactText.isRightToLeft(words), color: ink))
             lines = min(max(1, min(maxLines, NewsQuoteCardPlan.maxLines)), NewsExpandedText.lineCount(a, width: textW, pitch: pitch))
             bodyAttr = a
-            body = CGRect(x: x, y: avatar.maxY + NewsQuoteCardPlan.bodyGap, width: textW, height: CGFloat(lines) * pitch)
+            body = CGRect(x: pad, y: avatar.maxY + NewsQuoteCardPlan.bodyGap, width: textW, height: CGFloat(lines) * pitch)
         }
-        let picture = hasPicture ? CGRect(x: pad, y: pad, width: NewsQuoteCardPlan.pictureSide,
-                                          height: NewsQuoteCardPlan.pictureSide) : nil
-        return NewsQuoteCardPlan(size: CGSize(width: w, height: NewsQuoteCardPlan.height(lines: lines, picture: hasPicture)),
+        let textBottom = pad + NewsQuoteCardPlan.textHeight(lines: lines)
+        let picture = hasPicture ? CGRect(x: pad, y: textBottom + NewsQuoteCardPlan.pictureGap, width: textW,
+                                          height: NewsQuoteCardPlan.pictureHeight(width: w)) : nil
+        return NewsQuoteCardPlan(size: CGSize(width: w, height: NewsQuoteCardPlan.height(lines: lines, picture: hasPicture, width: w)),
                                  picture: picture, avatar: avatar, name: name, nameAttr: nameAttr,
                                  body: body, bodyAttr: bodyAttr)
+    }
+
+    /// The header line: name (bold) and seal, then " @name" in grey when it fits whole. The name is
+    /// cut with "…" to its own room first; the @name never pushes it.
+    static func headerAttr(_ q: NewsQuote, font: UIFont, width: CGFloat) -> NSAttributedString {
+        let title = MessageRowLayout.quoteTitleAttr(q.card.heading, verified: q.verified, font: font,
+                                                    color: ink, width: width)
+        guard let u = q.username, !u.isEmpty else { return title }
+        let handle = NSAttributedString(string: " @" + u, attributes: [
+            .font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.secondaryLabel])
+        let s = NSMutableAttributedString(attributedString: title)
+        s.append(handle)
+        let fits = ceil(s.boundingRect(with: CGSize(width: 10_000, height: 100), options: [.usesLineFragmentOrigin],
+                                       context: nil).width) <= width
+        return fits ? s : title
     }
 
     /// The Compact row's quote: the chat's reply box naming the quoted channel (and its seal), its
