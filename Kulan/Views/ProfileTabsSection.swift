@@ -10,12 +10,13 @@ import SwiftUI
 // (`ProfileMediaCard`). The lists follow the gallery's own rules (`MediaGalleryView.makeDerived`):
 // no view-once photos or notes, no articles, nothing hidden or deleted for me.
 
-/// Who gets the tabbed profile. Only the owner's own account, not other admins, not testers.
+/// Who gets the tabbed profile: the two owners' accounts (2026-12-09: both owners always see the same).
 enum ProfileTabsGate {
     static let users: Set<String> = [
         "SVf0zxDVZzO8oLbGvM150QWgIWd2",   // @nan (was @v)
+        "a74hUgOoNYOmxMDoNCWI4nO81xH3",   // @kream
     ]
-    /// The panel's "New profile design" row decides once it has a rule; until then only @nan.
+    /// The panel's "New profile design" row decides once it has a rule; until then only the owners.
     static var isOn: Bool {
         FeatureRollout.ruleForMe(.profileTabs) ?? users.contains(AuthService.shared.uid ?? "")
     }
