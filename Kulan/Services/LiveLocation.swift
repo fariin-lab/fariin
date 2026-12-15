@@ -127,8 +127,8 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
         recentStops[cid] = nil
         refusedSince[cid] = nil
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
-        manager.allowsBackgroundLocationUpdates = true
-        manager.showsBackgroundLocationIndicator = true
+        // No background updates (owner 2026-12-15, App Review 2.5.4): `location` is gone from
+        // UIBackgroundModes, and setting allowsBackgroundLocationUpdates = true without it crashes.
         manager.startUpdatingLocation()
         if let first { last = first }
         if let loc = first ?? last { Task { await write(cid: cid, loc: loc, force: true) } }
@@ -204,7 +204,6 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
 
     private func quiet() {
         manager.stopUpdatingLocation()
-        manager.allowsBackgroundLocationUpdates = false
         stopTimer?.invalidate(); stopTimer = nil
         beat?.invalidate(); beat = nil
     }
