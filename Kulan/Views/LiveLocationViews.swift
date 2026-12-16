@@ -61,6 +61,10 @@ struct LiveShareSheet: View {
                     Label(fetcher.location == nil ? "Finding your location..." : "Start Sharing",
                           systemImage: "location.fill")
                         .font(.body.weight(.semibold))
+                        // Dark mode: fariinAction is white, and the prominent style draws its label
+                        // white too, so "Start Sharing" vanished (owner 2026-12-15). Text uses the
+                        // on-button color: black on dark, white on light.
+                        .foregroundStyle(Color.onFariinAction)
                         .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 44)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 }
                 .buttonStyle(.glassProminent)
