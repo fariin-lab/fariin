@@ -13264,6 +13264,11 @@ struct ThreadView: View {
                 .liquidGlass(Capsule(), interactive: true)
             }
         }
+        // ⛔ THE SLOT KEEPS THE BAR'S HEIGHT WITH NOTHING IN IT (owner 2026-12-19, video: tapping a
+        // channel's search dropped the posts, then the keyboard pushed them back up). With an empty
+        // query this row held only a Spacer, so the bottom inset fell from the Mute bar's height to
+        // nothing for the frames before the keyboard rose. The channel bar's own height holds it.
+        .frame(minHeight: ChannelViewerBar.side)
         // ⛔ SYSTEM-POSITIONED UI, LIKE THE COMPOSER (owner 2026-11-08: the pills sat on a flat
         // 16/6 and looked off against the screen's rounded corners). The bar stands in the
         // composer's slot, so it takes the composer's device-derived sides and bottom.
