@@ -393,7 +393,7 @@ struct NewsFriendsHeading: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Text("Friends").font(.headline.weight(.bold)).foregroundStyle(.primary)
+                Text("Stories").font(.headline.weight(.bold)).foregroundStyle(.primary)
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -432,7 +432,7 @@ struct NewsSearchHeader: View {
         VStack(alignment: .leading, spacing: 0) {
             if !friends.isEmpty {
                 HStack {
-                    Text("Friends").font(.headline.weight(.bold))
+                    Text("Stories").font(.headline.weight(.bold))
                     Spacer(minLength: 0)
                     if friends.count > Self.friendsShown && !showAll {
                         Button("Show all") { showAll = true }
