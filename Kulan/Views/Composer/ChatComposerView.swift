@@ -2031,7 +2031,56 @@ extension ChatComposerView: UITextViewDelegate {
         return false
     }
 
+    /// ⛔ APPLE KEYBOARD STICKERS AND GENMOJI (owner 2026-12-19: "custom sticker or emoji from apple
+    /// keyboard is not working", an EMPTY bubble went out). iOS 18 puts them in the field as an
+    /// adaptive image glyph: one U+FFFC character with the picture on it. Our words carry no such
+    /// picture, so the bare U+FFFC went out and drew as nothing. Large apps send them as a sticker the
+    /// moment they are picked; so do we: each glyph is taken out of the words, made a 512 px PNG
+    /// (alpha kept), saved as one of my stickers and sent on the sticker path.
+    private func takeKeyboardStickers(_ tv: UITextView) {
+        guard #available(iOS 18.0, *) else { return }
+        let storage = tv.textStorage
+        guard storage.length > 0, storage.string.contains("\u{FFFC}") else { return }
+        var found: [(NSRange, NSAdaptiveImageGlyph)] = []
+        storage.enumerateAttribute(.adaptiveImageGlyph, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            if let g = v as? NSAdaptiveImageGlyph { found.append((r, g)) }
+        }
+        guard !found.isEmpty else { return }
+        let caret = tv.selectedRange
+        var removedBeforeCaret = 0
+        storage.beginEditing()
+        for (r, _) in found.reversed() {
+            storage.deleteCharacters(in: r)
+            if r.location < caret.location { removedBeforeCaret += r.length }
+        }
+        storage.endEditing()
+        tv.selectedRange = NSRange(location: max(0, caret.location - removedBeforeCaret), length: 0)
+        guard !shown.textOnly else { return }   // a first message to a stranger is words only
+        for (_, g) in found {
+            guard let img = UIImage(data: g.imageContent),
+                  let png = Self.stickerPNG(img),
+                  let s = try? StickerStore.shared.addMine(png: png, emoji: "🙂") else { continue }
+            actions.sendSticker(s)
+        }
+    }
+
+    /// The glyph's picture as a sticker file: 512 px on its long side, scale 1, transparent PNG.
+    private static func stickerPNG(_ img: UIImage) -> Data? {
+        let side: CGFloat = 512
+        let w = img.size.width * img.scale, h = img.size.height * img.scale
+        guard w > 0, h > 0 else { return nil }
+        let k = min(1, side / max(w, h))
+        let size = CGSize(width: (w * k).rounded(), height: (h * k).rounded())
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        f.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: f).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: size))
+        }.pngData()
+    }
+
     func textViewDidChange(_ tv: UITextView) {
+        takeKeyboardStickers(tv)
         stripLinkFromNewText(tv)
         normalizeLinks(tv)
         unpaintStrayLinkBlue(tv)
