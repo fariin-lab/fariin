@@ -3655,6 +3655,12 @@ struct ThreadView: View {
         return .unknown
     }
 
+    /// A channel I own or post in as admin: it always opens at the newest post (see initialScrollId).
+    private var postsHereAsAdmin: Bool {
+        guard let c = conversation, c.isChannel else { return false }
+        return c.isOwner(me) || c.admins.contains(me)
+    }
+
     /// No side effect on the server: the long-press preview, or a public group seen from outside.
     private var quiet: Bool { preview || guest != nil || inReplyThread }
 
@@ -7233,7 +7239,11 @@ struct ThreadView: View {
                 // visible interaction restored to its own on-screen position. Only if that row is
                 // still in the loaded window: anything further back is a paging problem, not a
                 // landing one, and the newest is the honest answer for it.
-                if let saved = ChatScrollStore.shared.position(for: cid),
+                // ⛔ NOT IN A CHANNEL I POST IN (owner 2026-12-19: "my channel sometimes opens at the
+                // first, old posts"). Every post there is mine, so nothing is unread and the newest is
+                // the one place worth landing; an old saved spot read as a jump to the top.
+                if !postsHereAsAdmin,
+                   let saved = ChatScrollStore.shared.position(for: cid),
                    repo.items.contains(where: { $0.rowId == saved.rowId }) {
                     return saved.rowId
                 }
@@ -7248,7 +7258,7 @@ struct ThreadView: View {
             initialScrollOffset: {
                 if inReplyThread { return nil }
                 if focusMessageId != nil || AppRouter.shared.pendingMessageId != nil || openMid != nil || openCacheBehind { return nil }
-                if unreadOnOpen > 0 { return nil }
+                if unreadOnOpen > 0 || postsHereAsAdmin { return nil }
                 return ChatScrollStore.shared.position(for: cid)?.offsetFromTop
             }(),
             // The top inset that offset was measured against, so the list can tell whether the bar's
@@ -7256,7 +7266,7 @@ struct ThreadView: View {
             initialScrollTopInset: {
                 if inReplyThread { return nil }
                 if focusMessageId != nil || AppRouter.shared.pendingMessageId != nil || openMid != nil || openCacheBehind { return nil }
-                if unreadOnOpen > 0 { return nil }
+                if unreadOnOpen > 0 || postsHereAsAdmin { return nil }
                 return ChatScrollStore.shared.position(for: cid)?.topInset
             }(),
             // ⛔ THE SAVED ROW IS NOT LOADED YET: hold the first land while the `.task` pages it in,
