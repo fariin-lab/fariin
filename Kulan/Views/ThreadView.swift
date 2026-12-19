@@ -215,6 +215,9 @@ struct ThreadView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var editImage: EditImageWrap?     // single picked/captured photo → chat editor
+    /// A screenshot taken outside the app just before this chat opened (`RecentScreenshot`).
+    @State private var screenshotOffer: RecentScreenshot.Offer?
+    @State private var composerOnScreen = false
     @State private var panelEditImage: EditImageWrap?   // picked FROM the attach sheet → editor OVER the sheet (X returns to it)
     @State private var panelVideoApprove: VideoWrap?    // video picked FROM the sheet → trim editor OVER the sheet (X returns to it)
     @State private var panelMediaApprove: MediaWrap?    // mixed picked FROM the sheet → pager OVER the sheet (X returns to it)
@@ -1111,6 +1114,11 @@ struct ThreadView: View {
             // there changed the bar height → changed the inset → the bottom gap "grew in stages" as you
             // scrolled (the reported bug). As an overlay it respects the bottom safe area (floats just above
             // the composer, rides the keyboard) and is fully tappable (padding, not offset).
+            .overlay(alignment: .bottomLeading) {
+                LiftReader(box: composerLift) { lift, _ in
+                    screenshotCard.padding(.bottom, lift + 10)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 LiftReader(box: composerLift) { lift, animated in
                     VStack(spacing: 10) {
@@ -1283,6 +1291,7 @@ struct ThreadView: View {
             .onChange(of: repo.didInitialLoad) { _, done in
                 if done, !revealed { revealAtOpenAnchor(proxy) }
             }
+            .task { await offerRecentScreenshot() }
             .task {
                 // Safety net: if didInitialLoad is slow (or the chat is genuinely empty), still reveal
                 // so the composer / empty state shows.
@@ -1688,6 +1697,70 @@ struct ThreadView: View {
     /// What actually puts the arrow on screen (it also hides while a voice note records).
     private var jumpButtonShown: Bool { showsJumpButton && !recordingHeld && !recordLocked }
 
+    /// ⛔ THE SCREENSHOT CARD (owner 2026-12-19). A screenshot taken in another app under 10 s before
+    /// this chat opened: its picture and an X, above the composer on the leading side, gone 10 s
+    /// after it appears. A tap opens it in the photo editor, the same as picking one photo.
+    @ViewBuilder private var screenshotCard: some View {
+        if let offer = screenshotOffer, composerOnScreen, !searchActive, !selecting, !preview {
+            HStack(spacing: 8) {
+                Button {
+                    screenshotOffer = nil
+                    Task { @MainActor in
+                        if let ui = await RecentScreenshot.shared.fullImage(offer) {
+                            editImage = EditImageWrap(image: ui)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(uiImage: offer.thumb)
+                            .resizable().scaledToFill()
+                            .frame(width: 34, height: 52)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        Text("Send screenshot")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Send the screenshot you just took")
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { screenshotOffer = nil }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+            }
+            .padding(.leading, 6).padding(.trailing, 4).padding(.vertical, 6)
+            .liquidGlass(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
+            .padding(.leading, 12)
+            .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
+        }
+    }
+
+    /// Looks once when the chat opens, and once more a moment later: Photos can save a screenshot
+    /// a beat after it was taken. The card leaves on its own after `RecentScreenshot.window`.
+    private func offerRecentScreenshot() async {
+        guard !preview, !inReplyThread else { return }
+        for wait in [UInt64(300_000_000), 1_500_000_000] {
+            try? await Task.sleep(nanoseconds: wait)
+            if Task.isCancelled || screenshotOffer != nil { return }
+            if let offer = await RecentScreenshot.shared.takeOffer() {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { screenshotOffer = offer }
+                try? await Task.sleep(nanoseconds: UInt64(RecentScreenshot.window * 1_000_000_000))
+                if screenshotOffer?.id == offer.id {
+                    withAnimation(.easeOut(duration: 0.25)) { screenshotOffer = nil }
+                }
+                return
+            }
+        }
+    }
+
     @ViewBuilder private var jumpToBottomButton: some View {
         if jumpButtonShown {   // hide the down-arrow while recording
             Button {
@@ -1903,6 +1976,8 @@ struct ThreadView: View {
                 newPersonComposer.transition(.opacity.combined(with: .move(edge: .bottom)))
             } else {
                 composerArea.transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .onAppear { composerOnScreen = true }
+                    .onDisappear { composerOnScreen = false }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: repo.iBlocked)

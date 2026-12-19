@@ -39,6 +39,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         MainActor.assumeIsolated { OrientationLock.installPresentationWatch() }   // owner 2026-11-16
+        // Notes screenshots taken in the app, so the chat's screenshot card never offers them.
+        MainActor.assumeIsolated { RecentScreenshot.shared.start() }
         // The screen scale for stills drawn off the main thread (the chat list's custom emoji).
         TGSSticker.captureScreenScale()
         // The custom emoji stills the notification banners show (owner 2026-11-29, NotifEmojiStills).
