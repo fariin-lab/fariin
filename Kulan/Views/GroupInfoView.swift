@@ -1225,6 +1225,30 @@ struct GroupInfoView: View {
         // this menu (owner 2026-10-20).
         menuGroupItems
         menuMediaItems
+        if ProfileTabsGate.isOn, iAmOwner { menuOwnerItems }
+    }
+
+    /// ⛔ THE OWNER'S RED ROWS LIVE IN MORE ON THE NEW PAGE (owner 2026-12-19, the Clear Messages /
+    /// Delete Channel card ringed: "put inside the More button like the reference app"). Same actions
+    /// and confirmations as the card they replace (`exitCard`, which drops that card there).
+    @ViewBuilder private var menuOwnerItems: some View {
+        Section {
+            if !(conv?.groupMod.state == "ended"), !isChannel {
+                Button(role: .destructive) { confirmEnd = true } label: {
+                    Label("End Group", systemImage: "xmark.circle")
+                }
+            }
+            Button(role: .destructive) { if !clearingAll { confirmClearAll = true } } label: {
+                Label("Clear Messages", systemImage: "eraser")
+            }
+            .disabled(clearingAll)
+            Button(role: .destructive) {
+                if isChannel { if !deletingChannel { showChannelDelete = true } } else { confirmDelete = true }
+            } label: {
+                Label(isChannel ? "Delete Channel" : "Delete Group", systemImage: "trash")
+            }
+            .disabled(deletingChannel)
+        }
     }
 
     @ViewBuilder private var menuGroupItems: some View {
@@ -1358,7 +1382,8 @@ struct GroupInfoView: View {
             }
             .profileSurface(plain: cardColor)
             }
-            if iAmOwner {
+            // On the new page these rows are in More (`menuOwnerItems`).
+            if iAmOwner, !ProfileTabsGate.isOn {
                 VStack(spacing: 0) {
                     // A channel is deleted, not ended (it has no members to keep its history for).
                     if !(conv?.groupMod.state == "ended"), !isChannel {

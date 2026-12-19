@@ -654,7 +654,8 @@ struct ContactInfoView: View {
             .padding(.top, 12)
         }
         // Blocking or reporting yourself is not a thing a preview should offer.
-        if !isSelf && !isPreview { dangerCard.padding(.top, 8) }
+        // The new page keeps Block and Report in More: the card stays only for what is left in it.
+        if !isSelf && !isPreview && (!blockInMore || blocked || reachedMeWithMyKey) { dangerCard.padding(.top, 8) }
         // The tabbed shared content, last on the page (owner 2026-12-08, @nan only).
         if ProfileTabsGate.isOn && !isPreview {
             ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
@@ -711,13 +712,15 @@ struct ContactInfoView: View {
                 // and "you used their key" on their own screen is noise.
                 if reachedMeWithMyKey {
                     infoRow("Used your Chat Key to reach you", "ic_chat_key", chevron: false) {}
-                    rowDivider
+                    if !blockInMore { rowDivider }
                 }
-                infoRow("Block \(shownName)", "ic_block", tint: .red, chevron: false) { showBlock = true }
+                if !blockInMore {
+                    infoRow("Block \(shownName)", "ic_block", tint: .red, chevron: false) { showBlock = true }
+                }
             }
             // ⛔ NO REPORT WHILE BLOCKED — owner, 2026-09-27: "hide the Report button when the user is
             // blocked". The blocked page is Delete Chat and Unblock and nothing else.
-            if !blocked {
+            if !blocked, !blockInMore {
                 rowDivider
                 infoRow("Report \(shownName)", ReportIcon.symbol, tint: .red, chevron: false) { openReport() }
             }
@@ -880,7 +883,21 @@ struct ContactInfoView: View {
             .disabled(exportingChat)
         }
         Button { showClear = true } label: { Label("Clear Messages", systemImage: "trash") }
+        if blockInMore, !isSelf, !blocked {
+            Section {
+                Button(role: .destructive) { showBlock = true } label: {
+                    Label { Text("Block \(shownName)") } icon: { Image("ic_block").renderingMode(.template) }
+                }
+                Button(role: .destructive) { openReport() } label: {
+                    Label("Report \(shownName)", systemImage: ReportIcon.symbol)
+                }
+            }
+        }
     }
+
+    /// ⛔ BLOCK AND REPORT IN MORE ON THE NEW PAGE (owner 2026-12-19: "Block and Report put inside the
+    /// More button", the reference app's place). The old page keeps its red card.
+    private var blockInMore: Bool { ProfileTabsGate.isOn }
 
     private var hasChat: Bool {
         ConversationsRepository.shared.conversations.contains { $0.id == cid && !$0.isGroup }
