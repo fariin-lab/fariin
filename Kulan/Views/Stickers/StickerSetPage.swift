@@ -35,7 +35,7 @@ import UIKit
             // like the reference app": its pack sheet opens part way).
             sp.detents = chooseCover ? [.large()] : [.medium(), .large()]
             sp.prefersGrabberVisible = true
-            sp.preferredCornerRadius = 26
+            // No fixed radius (owner 2026-12-19): the system sheet follows the screen corners.
         }
         top.present(host, animated: true)
     }

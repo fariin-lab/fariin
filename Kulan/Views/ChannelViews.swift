@@ -564,8 +564,16 @@ struct DiscoverChannelsView: View {
             Text("Couldn't load groups. Check your connection and try again.")
                 .foregroundStyle(.secondary).listRowBackground(Color.clear).listRowSeparator(.hidden)
         } else if groupRows.isEmpty {
-            Text("No public groups yet. To list yours, open it, tap its name, then Group Settings > Group Type > Public.")
-                .foregroundStyle(.secondary).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            // Small and in the middle of the page (owner 2026-12-19, the full-width grey lines ringed).
+            VStack(spacing: 6) {
+                Text("No public groups yet").font(.subheadline.weight(.semibold))
+                Text("To list yours, open it, tap its name, then Group Settings > Group Type > Public.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 40)
+            .frame(maxWidth: .infinity, minHeight: 420)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
         } else if shownGroups.isEmpty {
             Text("No groups match \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}.")
                 .foregroundStyle(.secondary).listRowSeparator(.hidden)

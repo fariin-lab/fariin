@@ -38,7 +38,7 @@ import UIKit
             sp.detents = [.medium(), .large()]
             sp.prefersGrabberVisible = true
             sp.prefersEdgeAttachedInCompactHeight = true
-            sp.preferredCornerRadius = 26
+            // No fixed radius (owner 2026-12-19): the system sheet follows the screen corners.
         }
         top.present(host, animated: true)
     }
