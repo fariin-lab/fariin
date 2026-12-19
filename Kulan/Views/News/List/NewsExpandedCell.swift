@@ -271,7 +271,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         self.separatorFull = separatorFull
         shield.set(protected, root: root, host: slide)
 
-        nameLabel.text = post.channel.title
+        nameLabel.text = NewsExpandedCell.shownName(post)
         nameLabel.textColor = .label   // owner 2026-12-03: one colour, white in dark, black in light
         viewsLabel.text = NewsCount.short(post.views)
         timeLabel.text = NewsExpandedMetrics.ageText(postMs: post.pos.ms, nowMs: nowMs)
@@ -580,11 +580,18 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         return URL(string: "https://" + t)
     }
 
+    /// The channel's name, or "Kasim & Tech Daily" on a collab post (owner 2026-12-19), the
+    /// original's channel first as in the chat.
+    static func shownName(_ post: NewsPost) -> String {
+        guard let other = post.collabWith, !other.isEmpty else { return post.channel.title }
+        return post.collabWithFirst == true ? "\(other) & \(post.channel.title)" : "\(post.channel.title) & \(other)"
+    }
+
     // MARK: Accessibility (SPEC 8.11)
 
     private func updateAccessibility() {
         guard let post else { return }
-        accessibilityLabel = "\(post.channel.title), \(ageText)"
+        accessibilityLabel = "\(NewsExpandedCell.shownName(post)), \(ageText)"
         var parts: [String] = []
         if let f = post.forwardedFrom, !f.isEmpty { parts.append("Forwarded from " + f) }
         if !replySpoken.isEmpty { parts.append(replySpoken) }

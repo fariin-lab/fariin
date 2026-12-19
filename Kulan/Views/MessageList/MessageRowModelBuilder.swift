@@ -592,6 +592,14 @@ enum MessageRowModelBuilder {
                 verified: VerificationIndex.of(msg.authorId)?.showsBadge == true,
                 role: ctx.roleFor(msg.authorId),
                 roleColor: ctx.roleColorFor(msg.authorId))
+        } else if ctx.isChannel, let names = collabNames(msg, ctx: ctx), !mediaBody {
+            // ⛔ A COLLAB POST NAMES BOTH CHANNELS (owner 2026-12-19): "Kasim & Tech Daily" on top,
+            // the original's channel first, the same words in both channels. Not over a picture
+            // (owner 2026-11-07): a photo post says it in its signature line instead.
+            sender = SenderChrome(
+                uid: ctx.cid, name: names, colorSeed: ctx.cid,
+                showsName: true, showsAvatar: false, startsRun: true,
+                avatarUrl: nil, verified: false, nameOnly: true)
         } else if ctx.isChannel, msg.quoteId != nil, !msg.deleted, !ctx.channelTitle.isEmpty, !mediaBody {
             // Not over a picture, video or album (owner 2026-11-07: the name sat in a band above the photo).
             // ⛔ A QUOTE POST SAYS WHOSE IT IS (owner 2026-11-07, "show my channel name in quote
@@ -678,7 +686,8 @@ enum MessageRowModelBuilder {
                              // is on its way. A failed send shows none.
                              views: ctx.isChannel && !ctx.notPostedYet && !msg.deleted && msg.sendState != .failed
                                  ? (msg.authorId == ctx.me ? max(msg.views, 1) : msg.views) : nil,
-                             signature: ctx.isChannel && ctx.signPosts && !msg.deleted ? ctx.nameFor(msg.authorId) : nil,
+                             signature: collabSignature(msg, ctx: ctx, media: mediaBody)
+                                 ?? (ctx.isChannel && ctx.signPosts && !msg.deleted ? ctx.nameFor(msg.authorId) : nil),
                              // A group message's replies (owner 2026-12-01): the arrow and count.
                              replies: replyCountShown(msg, ctx: ctx),
                              tick: tick,
@@ -1689,3 +1698,22 @@ enum MessageRowModelBuilder {
         return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
     }
 }
+
+// MARK: - Collab posts (owner 2026-12-19)
+
+/// "Kasim & Tech Daily" for a shared channel post (the original's channel first), nil otherwise.
+/// A post still waiting for the other channel's yes names only its own channel, so nothing shows.
+func collabNames(_ msg: Message, ctx: MessageRowContext) -> String? {
+    guard ctx.isChannel, !msg.deleted else { return nil }
+    let own = ctx.channelTitle.isEmpty ? "This channel" : ctx.channelTitle
+    if let c = msg.collab, c.accepted { return "\(own) & \(c.title)" }
+    if let o = msg.collabOf { return "\(o.title) & \(own)" }
+    return nil
+}
+
+/// A photo, video or album collab post carries the pair in its signature line instead of a band.
+func collabSignature(_ msg: Message, ctx: MessageRowContext, media: Bool) -> String? {
+    guard media, let names = collabNames(msg, ctx: ctx) else { return nil }
+    return names
+}
+

@@ -100,6 +100,14 @@ struct NewsPost: Codable, Hashable, Identifiable {
     /// of the message doc already read (no extra read). nil = no reactions. Optional with a
     /// default, so older disk copies still decode and the memberwise init keeps its old shape.
     var topReaction: NewsTopReaction? = nil
+    /// Collab posts (owner 2026-12-19): the OTHER channel of a shared post, so the row reads
+    /// "Kasim & Tech Daily". nil = an ordinary post (and every older disk copy).
+    var collabWith: String? = nil
+    /// True when `collabWith` is the original's channel (its name goes first).
+    var collabWithFirst: Bool? = nil
+    /// "<cid>/<mid>" of the ORIGINAL post on both copies of a collab post, so a feed holding both
+    /// shows it once (NewsAddedStore.sortedUnique). nil = an ordinary post.
+    var collabKey: String? = nil
     /// Stage 2 review fix: the post's reaction counts as read (positive counts only, at most 200
     /// keys), so the list can lay my own fresh pick over them (`ChannelFollows.displayCounts`) and
     /// pick the top one again. Optional with a default for the same reasons as `topReaction`.

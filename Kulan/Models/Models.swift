@@ -236,6 +236,37 @@ struct ProfileLink: Identifiable, Equatable, Hashable {
     }
 }
 
+/// One side of a collab post (owner 2026-12-19). `state` is only set on the original's `collab`.
+struct CollabLink: Equatable, Codable {
+    var cid: String
+    var mid: String?
+    var title: String
+    var photo: String
+    var username: String
+    var state: String
+    var invite: String?
+    /// When the invite was sent (ms), on a pending mark. An invite lapses after 7 days.
+    var at: Double?
+    init?(_ raw: Any?) {
+        guard let d = raw as? [String: Any], let cid = d["cid"] as? String, !cid.isEmpty else { return nil }
+        self.cid = cid
+        mid = (d["mid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        title = (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Channel"
+        photo = d["photo"] as? String ?? ""
+        username = d["username"] as? String ?? ""
+        state = d["state"] as? String ?? ""
+        invite = d["invite"] as? String
+        at = (d["at"] as? NSNumber)?.doubleValue
+    }
+    var accepted: Bool { state == "accepted" }
+    /// Waiting for the other channel, and not yet lapsed (the server's INVITE_TTL_MS, 7 days).
+    var pending: Bool {
+        guard state == "pending" else { return false }
+        guard let at, at > 0 else { return true }
+        return Date().timeIntervalSince1970 * 1000 - at <= 7 * 24 * 3600 * 1000
+    }
+}
+
 struct ReplyRef: Equatable, Codable {
     var id: String
     var authorId: String
@@ -558,6 +589,11 @@ struct Message: Identifiable, Equatable, Codable {
     /// A channel post's number in its channel (server `postSeq`, 1, 2, 3...: onNewMessage counts every
     /// post since 2026-10-28). Its share link uses it (`ChannelPostLink`). Nil on older posts.
     var postSeq: Int? = nil
+    /// Collab posts (owner 2026-12-19): on the ORIGINAL post, the channel invited to share it
+    /// (state pending / accepted); on the other channel's COPY, `collabOf` names the original's
+    /// channel. Both written by the server only (functions-groups collabInvite / collabRespond).
+    var collab: CollabLink? = nil
+    var collabOf: CollabLink? = nil
     /// ⛔ A CHANNEL POST'S NUMBERS TRAVEL WITH THE CACHED MESSAGE (owner 2026-11-06: after a restart a
     /// channel opened with no reactions and views of 1, and they popped in once the server answered).
     /// Kept in ONE optional, so every cache written before this still decodes (synthesized Codable
@@ -1344,6 +1380,8 @@ struct Message: Identifiable, Equatable, Codable {
             threadReplies: SafeNum.count(data["threadReplies"]).flatMap { $0 > 0 ? $0 : nil })
         self.countsStore = pc == PostCounts() ? nil : pc
         self.postSeq = SafeNum.count(data["postSeq"]).flatMap { $0 > 0 ? $0 : nil }
+        self.collab = CollabLink(data["collab"])
+        self.collabOf = CollabLink(data["collabOf"])
         self.deleted = data["deleted"] as? Bool ?? false
         self.deletedBy = data["deletedBy"] as? String   // 2026-09-24 feature-audit
         // A deleted ARTICLE (owner mockup 2026-12-01, S2): the server's marker, or an old app's

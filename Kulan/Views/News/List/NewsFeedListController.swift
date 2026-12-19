@@ -1522,7 +1522,7 @@ enum NewsListRow: Hashable {
         a.text == b.text && a.links == b.links && a.media == b.media && a.card == b.card
             && a.forwardedFrom == b.forwardedFrom && a.summary == b.summary
             && a.quote == b.quote && a.replyText == b.replyText && a.channel.title == b.channel.title
-            && a.sticker == b.sticker
+            && a.sticker == b.sticker && a.collabWith == b.collabWith
     }
 
     private func wireExpanded(_ c: NewsExpandedCell, post p: NewsPost) {

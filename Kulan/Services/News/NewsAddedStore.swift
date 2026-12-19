@@ -1124,7 +1124,13 @@ import FirebaseFirestore
     /// Newest first, each pk once.
     nonisolated static func sortedUnique(_ rows: [NewsPost]) -> [NewsPost] {
         var seen = Set<String>()
-        return rows.sorted { $1.pos < $0.pos }.filter { seen.insert($0.pk).inserted }
+        // A collab post followed in both its channels shows once (owner 2026-12-19).
+        var pairs = Set<String>()
+        return rows.sorted { $1.pos < $0.pos }.filter { p in
+            guard seen.insert(p.pk).inserted else { return false }
+            if let k = p.collabKey { return pairs.insert(k).inserted }
+            return true
+        }
     }
 
     /// The window holds at most 600 rows: after a newer load the bottom goes (more older left), after

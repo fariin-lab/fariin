@@ -49,6 +49,9 @@ enum FeatureKey: String, CaseIterable {
     /// The new group / channel / chat profile with its media tabs (owner 2026-12-08: "I want to
     /// control it from the admin panel"). No rule = only @nan, as it was built.
     case profileTabs
+    /// Collab posts: Add Collaborator on a channel post (owner 2026-12-19). No rule = only the
+    /// owners (`CollabGate`); the server checks the same rule (functions-groups collabOn).
+    case collabPosts
 }
 
 /// The one question every door asks (owner 2026-12-04). The server refuses too where it can.

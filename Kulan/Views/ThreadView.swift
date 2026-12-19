@@ -476,6 +476,7 @@ struct ThreadView: View {
     /// recording. Theirs keeps the same window under its own named constant.
     @State private var lastSendAt = Date.distantPast
     @State private var infoTarget: MessageRef?     // group message → "read by" info sheet (id only, see pollResultsFor)
+    @State private var collabTarget: MessageRef?   // channel post → Add Collaborator (owner 2026-12-19)
     @State private var statsTarget: MessageRef?    // channel post → Message Statistics (owner and admins)
     @State private var nativeScrollTarget: String? // UIKit list: rowId to scroll into view (reply/search jump)
     // Keyboard is native (safeAreaBar + .always). But because the list is full-bleed UNDER the composer, the
@@ -1069,6 +1070,11 @@ struct ThreadView: View {
         if !searchActive && !quiet && !groupModHidesChat {   // search owns the top area — the pin bar hides while searching
             keyChangeNotice
             sharedWallpaperNotice
+            // COLLAB POSTS (owner 2026-12-19): invites waiting for a channel I run.
+            if let conv = conversation, conv.isChannel, CollabGate.isOn,
+               conv.admins.contains(me) || conv.createdBy == me {
+                CollabInviteBanner(cid: conv.id).padding(.top, 4)
+            }
             // ⛔ A LIVE CALL TAKES THE PIN BAR'S PLACE (owner 2026-10-20): the people in it, the
             // group's name, who has their mic on, and Join. The pins come back when it ends.
             CallBarOrPin(showCall: groupCallActive && CallFeatures.groupCalls && !notAMember,
@@ -2760,6 +2766,9 @@ struct ThreadView: View {
             AddMembersSheet(cid: cid, existing: Set(groupMembers))
         }
         .sheet(item: $statsTarget) { ref in PostStatsView(cid: cid, mid: ref.id) }
+        .sheet(item: $collabTarget) { ref in
+            if let conv = conversation { CollabPickerSheet(conv: conv, mid: ref.id) }
+        }
         .sheet(item: $infoTarget) { ref in
             if let m = repo.items.first(where: { $0.id == ref.id }) {
                 MessageInfoView(message: m, members: groupMembers.filter { $0 != me },
@@ -5998,6 +6007,12 @@ struct ThreadView: View {
            delivered, !m.isSystem, m.pinNotice == nil {
             // His drawing, as on the channel page's Statistics row.
             if AppFeature.on(.postStats) { out.append(CMAction(title: "View Statistics", icon: "ic_statistics") { statsTarget = MessageRef(id: m.id) }) }
+        }
+        // COLLAB POSTS (owner 2026-12-19): share this post with another public channel. Only while
+        // the panel's Collab posts rule lets me in (CollabGate; the server checks it again).
+        if let conv = conversation, delivered, !m.isSystem, m.pinNotice == nil,
+           CollabGate.canInvite(m, in: conv, me: me) {
+            out.append(CMAction(title: "Add Collaborator", icon: "person.2") { collabTarget = MessageRef(id: m.id) })
         }
         out.append(contentsOf: deleteOrTimerRow(m))
         return out
