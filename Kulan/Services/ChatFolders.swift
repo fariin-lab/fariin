@@ -159,7 +159,8 @@ struct ChatFolder: Codable, Equatable, Hashable, Identifiable {
         switch kind {
         case .all: return ("ic_menu_read", false)
         case .direct, .unread, .groups, .channels: return normalized().icon
-        case .custom: return suggestion?.icon ?? ("folder", true)
+        // The owner's own tab drawing, not the system folder (owner 2026-12-19, rows ringed).
+        case .custom: return suggestion?.icon ?? ("ic_tabs", false)
         }
     }
 

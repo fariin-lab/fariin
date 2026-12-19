@@ -2662,7 +2662,35 @@ struct ChatsView: View {
     /// moment that folder is deleted. ONE RULE BETWEEN THE TWO: picking anything here selects the
     /// All Chats tab; picking another tab puts this back to All (`onChange` of `selectedId`). While
     /// a folder tab is chosen nothing here is ticked.
-    private var menuFilterSection: some View {
+    /// ⛔ THE MENU LISTS EVERY TAB — owner 2026-12-19, with the menu ringed ("when user make a chat
+    /// tab, add it here"). Overrides the 2026-11-20 "the menu does not list the folders". While tabs
+    /// are in use the Show section IS the tabs, in the bar's order, each with its own icon; picking
+    /// one selects it, exactly as a tap on its chip does. Without tabs, the old filters.
+    @ViewBuilder private var menuFilterSection: some View {
+        if chatFolders.active {
+            let pick = Binding<String>(
+                get: { chatFolders.selectedId },
+                set: { id in
+                    chatFilter = 0
+                    withTransaction(Transaction(animation: nil)) { chatFolders.select(id) }
+                })
+            Section("Show") {
+                Picker("", selection: pick) {
+                    ForEach(chatFolders.folders) { f in
+                        Label { Text(f.name) } icon: {
+                            if f.icon.system { MenuIcon(system: f.icon.name) } else { MenuIcon(f.icon.name) }
+                        }
+                        .tag(f.id)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+        } else {
+            menuFilterPicker
+        }
+    }
+
+    private var menuFilterPicker: some View {
         let taken = chatFolders.menuFiltersTaken
         let pick = Binding<Int>(
             get: { folderFilterOn ? -1 : chatFilter },
