@@ -177,6 +177,13 @@ final class SharedStickerSets {
             skipped = missing.count
         }
         let finalName = d["name"] as? String ?? name
+        // Never a live link with nothing in it (owner 2026-12-19: "0 stickers"). A first share whose
+        // stickers all failed to go up takes its link down again and says why.
+        if !resync, skipped > 0, (d["n"] as? Int ?? 0) == 0 {
+            _ = try? await call("stickerSetUnshare", ["setId": setId])
+            throw SharedSetError(code: "empty",
+                                 message: "Your stickers haven't finished uploading. Stay online for a minute and share again.")
+        }
         if resync && stopped.contains(setId) {
             // Stopped while this was on its way: take the link down again, keep it off here.
             _ = try? await call("stickerSetUnshare", ["setId": setId])
@@ -231,10 +238,36 @@ final class SharedStickerSets {
 }
 
 extension StickerLibrary {
+    /// The sticker is in my server library (its upload `done`), pushing it there first if needed.
+    func ensureInLibrary(_ s: Sticker) async -> Bool {
+        let id = currentId(s.stickerId)
+        if record(for: id)?.upload == .done { return true }
+        if let r = record(for: id) {
+            if r.upload == .failed { retry(s) } else if r.hold == true { release(id) } else { StickerOutbox.shared.kick() }
+        } else {
+            enqueue(s)
+        }
+        for _ in 0..<60 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            switch record(for: id)?.upload {
+            case .done: return true
+            case .failed: return false
+            default: continue
+            }
+        }
+        return false
+    }
+
     /// A public copy of a sticker I made, for a shared set: reuses one that is already public, else
     /// sends one and waits (up to a minute) for the server to place it. True when it is live.
     func sendLinkCopy(_ sid: String) async -> Bool {
         guard let cur = StickerStore.shared.mineSticker(sid) else { return false }
+        // ⛔ IN MY SERVER LIBRARY FIRST (owner 2026-12-19: "new" shared as "0 stickers"). Its three
+        // stickers were on the phone but had never reached users/{uid}/stickerLib, and the server
+        // makes a public copy only of a library sticker, so every copy was refused and the link went
+        // out empty. A sticker not in the library yet is queued (or retried, or released) and waited
+        // for, up to a minute, before its copy is asked for.
+        guard await ensureInLibrary(cur) else { return false }
         let kind: StickerKind = cur.isVideo ? .video : .image
         let file = kind == .video ? StickerStore.mp4File(sid) : StickerStore.pngFile(sid)
         guard let bytes = try? Data(contentsOf: file) else { return false }
