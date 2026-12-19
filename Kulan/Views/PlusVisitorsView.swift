@@ -54,10 +54,21 @@ struct PlusVisitorsView: View {
     @ViewBuilder private var content: some View {
         switch phase {
         case .loading:
+            // Rows in the visitor row's own shape, not a spinner (owner 2026-12-19).
             Section {
-                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+                ForEach(0..<8, id: \.self) { i in
+                    HStack(spacing: 12) {
+                        SkeletonCircle(size: 40)
+                        VStack(alignment: .leading, spacing: 7) {
+                            SkeletonBlock(width: [130, 100, 160, 115][i % 4], height: 13)
+                            SkeletonBlock(width: 70, height: 10)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityHidden(true)
+                }
             }
-            .listRowBackground(Color.clear)
         case .failed:
             Section {
                 VStack(spacing: 12) {
