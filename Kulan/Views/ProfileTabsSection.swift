@@ -30,11 +30,15 @@ struct ProfileTabsSection: View {
     var cardColor: Color = Color(uiColor: .secondarySystemGroupedBackground)
     let onOpen: (Message) -> Void
     let onSeeAll: () -> Void
+    /// A person's page (owner 2026-12-19: "Groups in Common ... make it the first tab like the
+    /// reference app"): the groups list, shown as the first tab. Nil = no Groups tab.
+    var groups: AnyView? = nil
 
     enum Tab: Int, CaseIterable {
-        case media, gifs, voice, files, links
+        case groups, media, gifs, voice, files, links
         var icon: String {
             switch self {
+            case .groups: return "ic_gs_group_type"
             case .media: return "ic_photo"
             case .gifs: return "ic_sticker"
             case .voice: return "ic_mic"
@@ -44,6 +48,7 @@ struct ProfileTabsSection: View {
         }
         var label: String {
             switch self {
+            case .groups: return "Groups"
             case .media: return "Media"
             case .gifs: return "GIFs"
             case .voice: return "Voice"
@@ -53,6 +58,7 @@ struct ProfileTabsSection: View {
         }
         var empty: String {
             switch self {
+            case .groups: return ""
             case .media: return "No photos or videos yet."
             case .gifs: return "No GIFs yet."
             case .voice: return "No voice messages yet."
@@ -70,6 +76,7 @@ struct ProfileTabsSection: View {
         var links: [Message] = []
         func items(_ t: Tab) -> [Message] {
             switch t {
+            case .groups: return []
             case .media: return media
             case .gifs: return gifs
             case .voice: return voice
@@ -84,56 +91,62 @@ struct ProfileTabsSection: View {
         }
     }
 
-    @State private var tab: Tab = .media
+    @State private var picked: Tab?
     @State private var lists: Lists?
-    @Namespace private var pill
+
+    /// The tabs this page has, in order: Groups first on a person's page.
+    private var tabs: [Tab] { groups == nil ? Tab.allCases.filter { $0 != .groups } : Tab.allCases }
+    private var tab: Tab { picked ?? tabs[0] }
+
+    /// The bar's height (owner 2026-12-19: 44 pt).
+    static let barHeight: CGFloat = 44
 
     /// Tiles on the page before "See All" (ten rows of three).
     static let gridMax = 30
     /// Rows on the page before "See All".
     static let listMax = 20
 
+    /// ⛔ THE BAR STAYS UNDER THE HEADER WHILE THE TAB SCROLLS (owner 2026-12-19: it went up under
+    /// the status bar; the reference app pins it). A pinned section header does that.
     var body: some View {
-        VStack(spacing: 12) {
-            tabBar
-            content
+        LazyVStack(spacing: 12, pinnedViews: [.sectionHeaders]) {
+            Section {
+                content
+            } header: {
+                tabBar.padding(.vertical, 6)
+            }
         }
         .task(id: cid) { await load() }
     }
 
     // MARK: The capsule
 
+    /// The folder tabs' liquid bar with icons (owner 2026-12-19: "like exactly folder tabs").
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(Tab.allCases, id: \.self) { t in
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
-                } label: {
-                    Image(t.icon).renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 24, height: 24)
-                        .foregroundStyle(Color.primary.opacity(tab == t ? 1 : 0.75))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background {
-                            if tab == t {
-                                Capsule().fill(Color.primary.opacity(0.12))
-                                    .matchedGeometryEffect(id: "pill", in: pill)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(t.label)
-                .accessibilityAddTraits(tab == t ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .liquidGlass(Capsule())
+        let list = tabs
+        let index = list.firstIndex(of: tab) ?? 0
+        return MediaTabBar(titles: list.map(\.label),
+                           selection: Binding(get: { index }, set: { i in
+                               if list.indices.contains(i) { picked = list[i] }
+                           }),
+                           progress: CGFloat(index),
+                           animatesProgress: true,
+                           icons: list.map(\.icon),
+                           height: Self.barHeight,
+                           sideInset: 0)
     }
 
     // MARK: The chosen tab
 
     @ViewBuilder private var content: some View {
+        if tab == .groups, let groups {
+            groups
+        } else {
+            mediaContent
+        }
+    }
+
+    @ViewBuilder private var mediaContent: some View {
         let items = (lists?.items(tab)) ?? (tab == .media ? seedMedia : [])
         if items.isEmpty {
             if lists == nil {

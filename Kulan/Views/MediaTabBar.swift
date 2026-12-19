@@ -48,6 +48,13 @@ struct MediaTabBar: View {
     var badgesMuted: [Bool] = []
     var animatesProgress = false
     var menu: ((Int) -> [TabMenuItem])? = nil
+    /// The profile's icon tabs (owner 2026-12-19: "make it 44pt and liquid like the folder tabs"):
+    /// asset names drawn in place of the words (the words stay the VoiceOver labels), and the bar's
+    /// height. Defaults = every other bar unchanged.
+    var icons: [String] = []
+    var height: CGFloat = MediaTabBar.barHeight
+    /// The bar's own side margin; 0 where the page already has one (the profile).
+    var sideInset: CGFloat = 16
 
     /// The bar's own height. Stated so the scroll views can reserve a matching top margin — a
     /// floating bar and the content that must clear it cannot each guess.
@@ -115,16 +122,28 @@ struct MediaTabBar: View {
                            badges: badges,
                            badgesMuted: badgesMuted,
                            animatesProgress: animatesProgress,
-                           menu: uiMenu)
-        .frame(height: Self.barHeight)
+                           menu: uiMenu,
+                           icons: icons)
+        .frame(height: height)
         // The glass is drawn by the strip itself now, as interactive glass (`LensTabStripHost`).
-        .padding(.horizontal, Self.pageInset)
+        .padding(.horizontal, sideInset)
     }
 
     /// `menu` as the lens strip takes it.
     private var uiMenu: ((Int) -> UIMenu?)? {
         guard let menu else { return nil }
         return { i in TabMenuItem.uiMenu(menu(i)) }
+    }
+
+    /// A tab's words, or its icon when the bar has icons.
+    @ViewBuilder private func label(_ title: String, _ i: Int) -> some View {
+        if i < icons.count {
+            Image(icons[i]).renderingMode(.template).resizable().scaledToFit()
+                .frame(width: LensTabStripView.iconSide, height: LensTabStripView.iconSide)
+                .accessibilityLabel(title)
+        } else {
+            Text(title)
+        }
     }
 
     private func badgeCount(_ index: Int) -> Int {
@@ -215,7 +234,7 @@ struct MediaTabBar: View {
                     // No pager under the folder tabs: the pill eases to the picked tab (`animatesProgress`).
                     .modifier(MediaTabProgressGlide(on: animatesProgress, progress: progress))
                 }
-                .frame(height: Self.barHeight)
+                .frame(height: height)
                 // ⛔ GLASS, AND THE OLD "DO NOT PUT GLASS ON THIS" WARNING NO LONGER APPLIES.
                 //
                 // That warning is real and it is still in the gallery beside the call site, but it was
@@ -229,7 +248,7 @@ struct MediaTabBar: View {
                 // label copy masked to it is what reads at a glance. (The lens path is `lensBar`.)
                 .liquidGlass(Capsule(), interactive: true)
             }
-            .padding(.horizontal, Self.pageInset)
+            .padding(.horizontal, sideInset)
             // ⛔ THE AUTO-SCROLL ANIMATES FOR A TAP AND NEVER FOR A SWIPE, AND THAT SPLIT IS A BUG FIX.
             //
             // The gallery hosting this bar carries a warning in its own file that I then walked
@@ -266,7 +285,7 @@ struct MediaTabBar: View {
             ForEach(Array(titles.enumerated()), id: \.offset) { i, title in
                 if let f = frames[i] {
                     HStack(spacing: 5) {
-                        Text(title)
+                        label(title, i)
                         badge(i)
                     }
                         .font(.system(size: 15, weight: .medium))
@@ -299,7 +318,7 @@ struct MediaTabBar: View {
             withAnimation(.snappy(duration: 0.3)) { selection = index }
         } label: {
             HStack(spacing: 5) {
-                Text(title)
+                label(title, index)
                 badge(index)
             }
                 // The same style as the copy inside the pill (the lens strip's 15 medium): the pill,
@@ -323,7 +342,8 @@ struct MediaTabBar: View {
                 .lineLimit(1)
                 .fixedSize()                       // each segment is as wide as its own words
                 .padding(.horizontal, Self.segmentHPad)
-                .frame(height: Self.barHeight - Self.pillInset * 2)
+                .frame(height: height - Self.pillInset * 2)
+                .frame(maxWidth: icons.isEmpty ? nil : .infinity)
                 // The pill is drawn once, behind the whole row (see `body`). All a segment does now
                 // is say where it is.
                 .background {

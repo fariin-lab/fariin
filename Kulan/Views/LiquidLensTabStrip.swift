@@ -201,6 +201,25 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private var selection = -1
     private var progress: CGFloat = 0
     private var isDark: Bool?
+    /// Asset names drawn in place of the words, one per tab (the profile's icon tabs, owner
+    /// 2026-12-19). Empty = words, as every other bar. The words stay the VoiceOver labels.
+    var icons: [String] = [] {
+        didSet {
+            guard icons != oldValue, !labels.isEmpty else { return }
+            rebuildLabels()
+            laidOutHeight = -1
+            setNeedsLayout()
+        }
+    }
+    static let iconSide: CGFloat = 24
+
+    private func iconText(_ i: Int, font: UIFont) -> NSAttributedString? {
+        guard i < icons.count, let img = UIImage(named: icons[i])?.withRenderingMode(.alwaysTemplate) else { return nil }
+        let a = NSTextAttachment(image: img)
+        let side = Self.iconSide
+        a.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
+        return NSAttributedString(attachment: a).withForeground(.label)
+    }
     private var tapDriven = false
     private var needsInitialScroll = true
 
@@ -481,6 +500,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
                 regular.accessibilityLabel = title
                 regular.accessibilityValue = "\(count) unread"
             }
+            if let icon = iconText(i, font: Self.font) {
+                regular.attributedText = icon
+                regular.accessibilityLabel = title
+            }
             regular.textAlignment = .center
             regular.isAccessibilityElement = true
             regular.accessibilityTraits = .button
@@ -495,6 +518,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             if count > 0 {
                 bright.attributedText = badged(title, count, muted: muted, font: Self.selectedFont, color: .label)
             }
+            if let icon = iconText(i, font: Self.selectedFont) { bright.attributedText = icon }
             bright.textAlignment = .center
             bright.isAccessibilityElement = false
             selectedLayer.addSubview(bright)
@@ -1116,6 +1140,8 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     var badgesMuted: [Bool] = []
     var animatesProgress = false
     var menu: ((Int) -> UIMenu?)? = nil
+    /// Icons in place of the words (see `LensTabStripView.icons`).
+    var icons: [String] = []
 
     func makeUIView(context: Context) -> LensTabStripHost {
         LensTabStripHost(frame: .zero)
@@ -1124,6 +1150,7 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     func updateUIView(_ uiView: LensTabStripHost, context: Context) {
         uiView.strip.onSelect = onSelect
         uiView.strip.menuProvider = menu
+        uiView.strip.icons = icons
         uiView.strip.update(titles: titles, badges: badges, badgesMuted: badgesMuted, selection: selection,
                             progress: progress, isDark: isDark, animatesProgress: animatesProgress)
     }
@@ -1132,5 +1159,14 @@ struct LiquidLensTabStrip: UIViewRepresentable {
         uiView.strip.onSelect = nil
         uiView.strip.menuProvider = nil
         uiView.strip.detachLens()
+    }
+}
+
+private extension NSAttributedString {
+    /// The whole string in one colour (a template attachment takes it as its tint).
+    func withForeground(_ c: UIColor) -> NSAttributedString {
+        let m = NSMutableAttributedString(attributedString: self)
+        m.addAttribute(.foregroundColor, value: c, range: NSRange(location: 0, length: m.length))
+        return m
     }
 }

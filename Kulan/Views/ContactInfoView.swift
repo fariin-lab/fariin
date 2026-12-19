@@ -643,7 +643,8 @@ struct ContactInfoView: View {
         if !media.isEmpty || mediaHint > 0, !ProfileTabsGate.isOn {
             mediaCard.padding(.top, 8)
         }
-        if !isSelf && Flags.groupsEnabled {
+        // On the new page Groups in Common is the first tab below (owner 2026-12-19).
+        if !isSelf && Flags.groupsEnabled && !(ProfileTabsGate.isOn && !isPreview) {
             // ⛔ THE GROUP PAGE'S MEMBERS SECTION, PIECE FOR PIECE (owner 2026-10-25: "use exactly the
             // one members card is using"): grey "N Groups in Common >" header that opens the list, the
             // card tight under it, 36pt rows, See All in a circle.
@@ -660,7 +661,10 @@ struct ContactInfoView: View {
         if ProfileTabsGate.isOn && !isPreview {
             ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
                                onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
-                               onSeeAll: { showAllMedia = true })
+                               onSeeAll: { showAllMedia = true },
+                               groups: (!isSelf && Flags.groupsEnabled)
+                                   ? AnyView(VStack(alignment: .leading, spacing: 1) { groupsHeader; groupsInCommonCard })
+                                   : nil)
                 .padding(.top, 12)
         }
     }
