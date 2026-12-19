@@ -33,6 +33,15 @@ struct ProfileTabsSection: View {
     /// A person's page (owner 2026-12-19: "Groups in Common ... make it the first tab like the
     /// reference app"): the groups list, shown as the first tab. Nil = no Groups tab.
     var groups: AnyView? = nil
+    /// The page's bar title while this bar is pinned under it (owner 2026-12-19: "after scroll the
+    /// top header uses blur and All Media text", the reference app's). Nil = not pinned.
+    var pinnedTitle: Binding<String?> = .constant(nil)
+    /// A tab was tapped: the page scrolls this section to the top (owner 2026-12-19: "when I tap
+    /// the tabs scroll up the page"). The page owns the scroll, so it does the scrolling.
+    var onPick: (() -> Void)? = nil
+
+    /// The id the page scrolls to.
+    static let scrollID = "profileTabs"
 
     enum Tab: Int, CaseIterable {
         case groups, media, gifs, voice, files, links
@@ -41,8 +50,8 @@ struct ProfileTabsSection: View {
             case .groups: return "ic_gs_group_type"
             case .media: return "ic_photo"
             case .gifs: return "ic_sticker"
-            case .voice: return "ic_mic"
-            case .files: return "ic_file"
+            case .voice: return "ic_tab_voice"
+            case .files: return "ic_tab_file"
             case .links: return "ic_link"
             }
         }
@@ -108,15 +117,39 @@ struct ProfileTabsSection: View {
 
     /// ⛔ THE BAR STAYS UNDER THE HEADER WHILE THE TAB SCROLLS (owner 2026-12-19: it went up under
     /// the status bar; the reference app pins it). A pinned section header does that.
+    ///
+    /// ⛔ PINNED = THE BAR LEFT ITS OWN PLACE. A zero-height mark sits where the bar starts; once
+    /// the page scrolls past it the pinned bar stays below the nav bar while the mark goes on up,
+    /// and the gap between them is how the page knows to blur its bar and show the title.
     var body: some View {
         LazyVStack(spacing: 12, pinnedViews: [.sectionHeaders]) {
             Section {
-                content
+                // Room under the bar so a short tab can still bring it to the top (the reference
+                // app pads the same way); the page scrolls there on a tap.
+                content.frame(minHeight: 560, alignment: .top)
             } header: {
                 tabBar.padding(.vertical, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { barY = $0; updatePinned() }
             }
         }
+        .background(alignment: .top) {
+            Color.clear.frame(height: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { markY = $0; updatePinned() }
+        }
+        .onChange(of: tab) { _, _ in updatePinned() }
+        .onDisappear { pinnedTitle.wrappedValue = nil }
         .task(id: cid) { await load() }
+    }
+
+    @State private var barY: CGFloat = 0
+    @State private var markY: CGFloat = 0
+
+    /// The title the page's bar shows while this bar is pinned.
+    private var barTitle: String { tab == .groups ? "Groups in Common" : "All Media" }
+
+    private func updatePinned() {
+        let t: String? = barY - markY > 8 ? barTitle : nil
+        if pinnedTitle.wrappedValue != t { pinnedTitle.wrappedValue = t }
     }
 
     // MARK: The capsule
@@ -127,7 +160,7 @@ struct ProfileTabsSection: View {
         let index = list.firstIndex(of: tab) ?? 0
         return MediaTabBar(titles: list.map(\.label),
                            selection: Binding(get: { index }, set: { i in
-                               if list.indices.contains(i) { picked = list[i] }
+                               if list.indices.contains(i) { picked = list[i]; onPick?() }
                            }),
                            progress: CGFloat(index),
                            animatesProgress: true,

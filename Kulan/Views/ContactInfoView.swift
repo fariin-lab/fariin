@@ -656,7 +656,9 @@ struct ContactInfoView: View {
         }
         // Blocking or reporting yourself is not a thing a preview should offer.
         // The new page keeps Block and Report in More: the card stays only for what is left in it.
-        if !isSelf && !isPreview && (!blockInMore || blocked || reachedMeWithMyKey) { dangerCard.padding(.top, 8) }
+        // On the new page the Chat Key line moved into More (owner 2026-12-19: "remove card, it is
+        // using more space"), so only Block / Report or a blocked page bring the card back.
+        if !isSelf && !isPreview && (!blockInMore || blocked) { dangerCard.padding(.top, 8) }
         // The tabbed shared content, last on the page (owner 2026-12-08, @nan only).
         if ProfileTabsGate.isOn && !isPreview {
             ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
@@ -664,7 +666,10 @@ struct ContactInfoView: View {
                                onSeeAll: { showAllMedia = true },
                                groups: (!isSelf && Flags.groupsEnabled)
                                    ? AnyView(VStack(alignment: .leading, spacing: 1) { groupsHeader; groupsInCommonCard })
-                                   : nil)
+                                   : nil,
+                               pinnedTitle: $tabsTitle,
+                               onPick: { tabsScroll &+= 1 })
+                .id(ProfileTabsSection.scrollID)
                 .padding(.top, 12)
         }
     }
@@ -714,7 +719,7 @@ struct ContactInfoView: View {
                 // remove if he wants it gone, and it cannot leave a trace behind in a real chat.
                 // Deliberately NOT shown to the person who typed the key: they know what they did,
                 // and "you used their key" on their own screen is noise.
-                if reachedMeWithMyKey {
+                if reachedMeWithMyKey, !blockInMore {
                     infoRow("Used your Chat Key to reach you", "ic_chat_key", chevron: false) {}
                     if !blockInMore { rowDivider }
                 }
@@ -855,6 +860,10 @@ struct ContactInfoView: View {
         // doors to one action have to answer the same question; the note on `glowActionButton` says
         // as much and only one of them was doing it.
         if AppFeatures.glow, !isSelf && !blocked { glowMenuItem; Divider() }   // hidden 2026-10-10
+        // The Chat Key notice, off the page (owner 2026-12-19): a quiet line at the top of More.
+        if blockInMore, reachedMeWithMyKey, !isSelf {
+            Section { Label { Text("Used your Chat Key to reach you") } icon: { MenuIcon("ic_chat_key") } }
+        }
         // (No "View Profile Photo" here: tapping the avatar now offers the choice directly when the
         // person has both a story and a photo, so a menu duplicate would be clutter.)
         // Wallpaper pops back to the CHAT and posts to its ThreadView — from a story-opened profile
@@ -918,13 +927,24 @@ struct ContactInfoView: View {
         }
     }
 
+    /// The pinned tab bar's title for the nav bar, nil while it sits in the page (ProfileTabsSection).
+    @State private var tabsTitle: String?
+    /// Bumped on a tab tap: the page scrolls the tabs to the top.
+    @State private var tabsScroll = 0
+
     private var coreScrollBody: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             // A floor — see `coreScrollBars`. The cards below it are the deepest single tower on
             // the page, and this keeps them out of the chain's.
             VStack(spacing: 20) { AnyView(sections) }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+        }
+        // A tab tapped (owner 2026-12-19): the tab bar goes up under the nav bar.
+        .onChange(of: tabsScroll) { _, _ in
+            withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(ProfileTabsSection.scrollID, anchor: .top) }
+        }
         }
         .modifier(RestrictedCapture(cid: cid))
         // Named so the backdrop can read its own offset and stretch on a rubber-band pull.
@@ -1126,7 +1146,11 @@ struct ContactInfoView: View {
                 // The story control, in the one strip of the photo nothing else occupies —
                 // between Back and Edit. Nothing takes over from it any more; an empty middle is
                 // the correct state for a person with no story.
-                if useModernHeader, !chromeHiddenForPhoto, let g = publicStory, !g.stories.isEmpty {
+                // The tab bar is pinned under the bar (owner 2026-12-19): its title, on blur.
+                if let t = tabsTitle, !chromeHiddenForPhoto {
+                    Text(t).font(.headline).foregroundStyle(.primary)
+                        .transition(.opacity)
+                } else if useModernHeader, !chromeHiddenForPhoto, let g = publicStory, !g.stories.isEmpty {
                     // The flight's source when the header has scrolled away and this badge is
                     // what is on screen. A DIFFERENT key from the hero avatar's, deliberately:
                     // they are two rectangles in two places, only one is ever visible, and one
@@ -1237,7 +1261,9 @@ struct ContactInfoView: View {
         // and the photo is 393pt tall, so anything driven off it would drop a material over a photo
         // that is still on screen. This changes the bar's BACKGROUND, never its visibility —
         // toggling visibility resizes the scroll inset, which is what used to jump the whole page.
-        .toolbarBackground(photoUnderBar ? .hidden : .automatic, for: .navigationBar)
+        // Pinned tabs (owner 2026-12-19): a blurred bar with the tab's title, as the reference app.
+        .toolbarBackground(tabsTitle != nil ? .visible : (photoUnderBar ? .hidden : .automatic), for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         // BACK AND EDIT ARE ALWAYS THE DARK-MODE PAIR (owner, 2026-08-19), and this is the only
         // modifier that can say so: the back chevron belongs to the navigation stack, not to this
         // view, so the `\.colorScheme` set on the scroll below never reaches it — that value stops

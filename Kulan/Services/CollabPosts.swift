@@ -87,6 +87,11 @@ enum CollabService {
         return rows.compactMap(CollabInvite.init)
     }
 
+    /// I deleted a collab copy in channel `cid`: the original stops naming it (collabLeave).
+    static func leave(cid: String, mid: String) async {
+        _ = try? await fn.httpsCallable("collabLeave").call(["cid": cid, "mid": mid])
+    }
+
     /// "accepted", "declined", "expired" (or the state another admin already gave it).
     static func respond(id: String, accept: Bool) async throws -> String {
         let r = try await fn.httpsCallable("collabRespond").call(["id": id, "accept": accept])

@@ -5162,6 +5162,11 @@ enum ChatService {
             await removePinnedMessage(cid, messageId)
             await clearSummaryIfNewest(cid: cid, deletedId: messageId)
             await clearReactionPreviewIfFrom(cid: cid, reactions: reactionsBefore)
+            // A collab post's copy (owner 2026-12-19): the original stops naming this channel.
+            // Best-effort; the delete already happened.
+            if snap.data()?["collabOf"] != nil {
+                Task.detached { await CollabService.leave(cid: cid, mid: messageId) }
+            }
             return true
         } catch {
             #if DEBUG

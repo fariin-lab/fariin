@@ -2667,6 +2667,19 @@ struct ChatsView: View {
     /// are in use the Show section IS the tabs, in the bar's order, each with its own icon; picking
     /// one selects it, exactly as a tap on its chip does. Without tabs, the old filters.
     @ViewBuilder private var menuFilterSection: some View {
+        // ⛔ NO FOLDER LIST WHILE THE FOLDER BAR IS ON (owner 2026-12-19, the list ringed: "don't
+        // show these folders when the Folders bar is active"). The bar under the title already
+        // picks them; the menu repeated it.
+        if chatFolders.active {
+            EmptyView()
+        } else {
+            menuFilterPicker
+        }
+    }
+
+    /// The folders as a menu picker. Unused since 2026-12-19 (the bar picks them); kept for the
+    /// day the bar is hidden while folders exist.
+    @ViewBuilder private var menuFolderPicker: some View {
         if chatFolders.active {
             let pick = Binding<String>(
                 get: { chatFolders.selectedId },

@@ -336,6 +336,14 @@ struct GroupInfoView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
+            // Pinned tabs (owner 2026-12-19): a blurred bar with the tab's title, as the reference app.
+            .toolbar {
+                if let t = tabsTitle, !chromeHiddenForPhoto {
+                    ToolbarItem(placement: .principal) { Text(t).font(.headline).foregroundStyle(.primary) }
+                }
+            }
+            .toolbarBackground(tabsTitle != nil ? .visible : .automatic, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .navigationBarBackButtonHidden(chromeHiddenForPhoto)
             // The person profile's bar over a photo (ContactInfoView `coreScrollWithBars`): no
             // material over the picture, the glass scheme for this OS, and the chevron held white
@@ -534,6 +542,7 @@ struct GroupInfoView: View {
     // Everything else the page used to carry (About, the member rows, storage, export, QR,
     // encryption, a similar group, leave / report / delete) is in the ••• action's menu.
     private var page: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(spacing: 20) {
                 AnyView(header)
@@ -541,6 +550,11 @@ struct GroupInfoView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
+        }
+        // A tab tapped (owner 2026-12-19): the tab bar goes up under the nav bar.
+        .onChange(of: tabsScroll) { _, _ in
+            withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(ProfileTabsSection.scrollID, anchor: .top) }
+        }
         }
         // Named so the big header can read its own offset and stretch on a pull.
         .coordinateSpace(name: Self.scrollSpace)
@@ -554,6 +568,10 @@ struct GroupInfoView: View {
     }
     @Environment(\.colorScheme) private var scheme
     private static let scrollSpace = "groupInfoScroll"
+    /// The pinned tab bar's title for the nav bar, nil while it sits in the page (ProfileTabsSection).
+    @State private var tabsTitle: String?
+    /// Bumped on a tab tap: the page scrolls the tabs to the top.
+    @State private var tabsScroll = 0
 
     /// ⛔ ONE CARD FOR ABOUT AND THE LINK (owner's mockup 2026-10-26): an "About" title with its
     /// icon, the description left-aligned with every line shown, a thin line, then the public link
@@ -705,9 +723,44 @@ struct GroupInfoView: View {
                 .tint(.primary)
                 .opacity(0.45)
             }
+            // More (owner 2026-12-19): what the red card under the page held.
+            Menu { followerMoreItems } label: { actionIcon("ellipsis", "More") }
+                .tint(.primary)
+                .accessibilityLabel("More")
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: followingNow)
         .animation(.smooth(duration: 0.2), value: following)
+    }
+
+    /// The follower's More menu (owner 2026-12-19): Add / Remove from News, Report Channel, Leave
+    /// Channel, and when the channel was made. Same actions and confirmations as the card it replaced.
+    @ViewBuilder private var followerMoreItems: some View {
+        if NewsFeature.isOn, conv?.isPublic == true, !followingNow {
+            Section {
+                if NewsChannelNews.shared.status(cid) == .newsOnly {
+                    Button(role: .destructive) { setNewsFromPage(false) } label: { Label("Remove from News", systemImage: "minus.circle") }
+                } else {
+                    Button { setNewsFromPage(true) } label: { Label("Add to News", systemImage: "newspaper") }
+                }
+            }
+        }
+        if followingNow {
+            Section {
+                if conv?.groupNoReport != true {
+                    Button(role: .destructive) { reportChannel() } label: { Label("Report Channel", systemImage: ReportIcon.symbol) }
+                }
+                Button(role: .destructive) { confirmUnfollow = true } label: {
+                    Label("Leave Channel", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        } else if conv?.groupNoReport != true {
+            Section {
+                Button(role: .destructive) { reportChannel() } label: { Label("Report Channel", systemImage: ReportIcon.symbol) }
+            }
+        }
+        if let line = createdLine {
+            Section { Text(line.replacingOccurrences(of: "\n", with: " ")) }
+        }
     }
 
     /// Storage Used, in the owner's card style. Media is the All Media strip under it; mute is a circle.
@@ -814,7 +867,10 @@ struct GroupInfoView: View {
     private var profileTabs: some View {
         ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
                            onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
-                           onSeeAll: { showAllMedia = true })
+                           onSeeAll: { showAllMedia = true },
+                           pinnedTitle: $tabsTitle,
+                           onPick: { tabsScroll &+= 1 })
+            .id(ProfileTabsSection.scrollID)
             .padding(.top, 4)
     }
 
@@ -1226,6 +1282,10 @@ struct GroupInfoView: View {
         menuGroupItems
         menuMediaItems
         if ProfileTabsGate.isOn, iAmOwner { menuOwnerItems }
+        // When it was made, and by whom (owner 2026-12-19: moved off the page into More).
+        if let line = createdLine {
+            Section { Text(line.replacingOccurrences(of: "\n", with: " ")) }
+        }
     }
 
     /// ⛔ THE OWNER'S RED ROWS LIVE IN MORE ON THE NEW PAGE (owner 2026-12-19, the Clear Messages /
@@ -1316,34 +1376,11 @@ struct GroupInfoView: View {
             // Administrators, Followers and Scheduled Posts in Channel Settings, invites via Share
             // and Add Admin.
             if isFollowerHere {
-                // A channel I follow (2026-10-28): Leave Channel unfollows; Follow if I am not.
-                VStack(spacing: 0) {
-                    if followingNow {
-                        ProfileInfoRow(title: unfollowing ? "Leaving…" : "Leave Channel", icon: "rectangle.portrait.and.arrow.right",
-                                       tint: Self.exitRed, chevron: false) { confirmUnfollow = true }
-                        if conv?.groupNoReport != true {
-                            rowDivider
-                            ProfileInfoRow(title: "Report Channel", icon: ReportIcon.symbol, tint: Self.exitRed, chevron: false) { reportChannel() }
-                        }
-                    } else {
-                        ProfileInfoRow(title: following ? "Following…" : "Follow Channel", icon: "person.badge.plus",
-                                       chevron: false) { followFromPage() }
-                        // ⛔ OWNER 2026-12-04: Follow puts the channel in Chats; "Add to News" is the one
-                        // separate choice (News only, not in Chats). Remove from Chats = Leave Channel.
-                        if NewsFeature.isOn, conv?.isPublic == true {
-                            rowDivider
-                            if NewsChannelNews.shared.status(cid) == .newsOnly {
-                                ProfileInfoRow(title: "Remove from News", icon: "minus.circle", tint: Self.exitRed,
-                                               chevron: false) { setNewsFromPage(false) }
-                            } else {
-                                ProfileInfoRow(title: "Add to News", icon: "newspaper", chevron: false) {
-                                    setNewsFromPage(true)
-                                }
-                            }
-                        }
-                    }
-                }
-                .profileSurface(plain: cardColor)
+                // ⛔ NO CARD HERE (owner 2026-12-19, two screenshots ringed: "remove follow channel card
+                // ... and Remove from News ... add more menu"). Follow and Leave are the first circle;
+                // Add / Remove from News, Report and Leave live in the More circle (`followerMoreItems`).
+                // This empty anchor only carries the Leave alert and the report sheet they open.
+                Color.clear.frame(height: 0)
                 // One word for one action (owner 2026-10-29 audit U9): the circle says Leave, so the
                 // row, the alert and its button say it too.
                 .alert("Leave Channel?", isPresented: $confirmUnfollow) {
@@ -1410,10 +1447,8 @@ struct GroupInfoView: View {
                 .padding(.top, 10)
             }
             }
-            if let line = createdLine {
-                Text(line).font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal, 20)
-            }
+            // "Created by … / Created …" lives at the foot of the More menu now (owner 2026-12-19:
+            // "remove that, it is using more space").
         }
     }
 

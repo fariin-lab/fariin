@@ -312,6 +312,10 @@ final class ChatComposerView: UIView {
     private var lastEmojiSwap = 0
     /// Text just let in outside a link, whose link mark comes off once UIKit has inserted it.
     private var pendingPlain: NSRange?
+    /// A space or new line typed at the END of bold / italic / underline / strike: it and what
+    /// follows are plain (owner 2026-12-19: "when I use the new format then give space, it still
+    /// uses it"). Taken off in textViewDidChange, after UIKit copied the previous character's look.
+    private var pendingUnstyled: NSRange?
     private let slowTip = UIView()
     private let slowTipLabel = UILabel()
     private let slowTipArrow = CAShapeLayer()
@@ -2007,6 +2011,16 @@ extension ChatComposerView: UITextViewDelegate {
             while same < old.length, same < typed.length, old.character(at: same) == typed.character(at: same) { same += 1 }
         }
         pendingPlain = inside ? nil : NSRange(location: start + same, length: typed.length - same)
+        // Only a space at a styled run's end: a space typed in the middle of an italic phrase stays
+        // italic, so the phrase is not split.
+        let fresh = typed.length > same ? typed.substring(from: same) : ""
+        if tv.markedTextRange == nil, !fresh.isEmpty,
+           fresh.unicodeScalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) }),
+           !(end < storage.length && Self.isStyled(storage.attributes(at: end, effectiveRange: nil))) {
+            pendingUnstyled = NSRange(location: start + same, length: typed.length - same)
+        } else {
+            pendingUnstyled = nil
+        }
         if !inside {
             var ta = tv.typingAttributes
             ta[.composerLink] = nil
@@ -2082,6 +2096,7 @@ extension ChatComposerView: UITextViewDelegate {
     func textViewDidChange(_ tv: UITextView) {
         takeKeyboardStickers(tv)
         stripLinkFromNewText(tv)
+        unstyleNewSpace(tv)
         normalizeLinks(tv)
         unpaintStrayLinkBlue(tv)
         textView.refreshPlaceholder()
@@ -2706,6 +2721,33 @@ extension ChatComposerView: UITextViewDelegate {
             ta[.foregroundColor] = plain
             tv.typingAttributes = ta
         }
+    }
+
+    /// Bold, italic, underline or strike on these attributes.
+    static func isStyled(_ a: [NSAttributedString.Key: Any]) -> Bool {
+        a[.composerBold] != nil || a[.composerItalic] != nil || a[.composerUnderline] != nil || a[.composerStrike] != nil
+    }
+
+    /// The space `shouldChangeTextIn` saw at a styled run's end goes in plain, and so does what
+    /// is typed after it (`pendingUnstyled`).
+    private func unstyleNewSpace(_ tv: UITextView) {
+        guard let r = pendingUnstyled, tv.markedTextRange == nil else { return }
+        pendingUnstyled = nil
+        let storage = tv.textStorage
+        let start = min(r.location, storage.length)
+        let range = NSRange(location: start, length: min(r.length, storage.length - start))
+        if range.length > 0 {
+            let selected = tv.selectedRange
+            storage.beginEditing()
+            for k in [NSAttributedString.Key.composerBold, .composerItalic, .composerUnderline, .composerStrike,
+                      .underlineStyle, .strikethroughStyle] {
+                storage.removeAttribute(k, range: range)
+            }
+            storage.addAttribute(.font, value: baseFont, range: range)
+            storage.endEditing()
+            tv.selectedRange = selected
+        }
+        resetTypingAttributes()
     }
 
     /// The characters `shouldChangeTextIn` just let in outside any link (see the note there).

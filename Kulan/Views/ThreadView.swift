@@ -1120,7 +1120,8 @@ struct ThreadView: View {
             // there changed the bar height → changed the inset → the bottom gap "grew in stages" as you
             // scrolled (the reported bug). As an overlay it respects the bottom safe area (floats just above
             // the composer, rides the keyboard) and is fully tappable (padding, not offset).
-            .overlay(alignment: .bottomLeading) {
+            // Centred (owner 2026-12-19: "make it small, corners rounded, put it centre").
+            .overlay(alignment: .bottom) {
                 LiftReader(box: composerLift) { lift, _ in
                     screenshotCard.padding(.bottom, lift + 10)
                 }
@@ -1720,10 +1721,10 @@ struct ThreadView: View {
                     HStack(spacing: 10) {
                         Image(uiImage: offer.thumb)
                             .resizable().scaledToFill()
-                            .frame(width: 34, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .frame(width: 22, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         Text("Send screenshot")
-                            .font(.subheadline.weight(.medium))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(.primary)
                     }
                     .contentShape(Rectangle())
@@ -1734,18 +1735,18 @@ struct ThreadView: View {
                     withAnimation(.easeOut(duration: 0.2)) { outsideShotOffer = nil }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 24, height: 24)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
             }
-            .padding(.leading, 6).padding(.trailing, 4).padding(.vertical, 6)
-            .liquidGlass(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
-            .padding(.leading, 12)
-            .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
+            .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 5)
+            .liquidGlass(Capsule(), interactive: true)
+            .fixedSize()
+            .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
         }
     }
 
