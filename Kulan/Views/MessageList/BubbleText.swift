@@ -109,6 +109,10 @@ enum BubbleText {
             }
         }
 
+        // Italic, underline, strikethrough (owner 2026-12-19): on the same one string, after bold so
+        // a bold-italic word keeps its weight.
+        TextFormat.applyStyles(t.links, to: out)
+
         // #hashtags and $cashtags in every chat (channel posts 2026-11-20, all chats 2026-11-21): the
         // link colour, no line on theirs. On my bubble (or a bubble style) the colour is the text's
         // own, so a line marks the tag, the way linked words are marked there.
@@ -204,7 +208,7 @@ enum BubbleText {
         }
         // Words the author linked (Format > Link, owner 2026-11-16). Last, so they win over an
         // address or @name found inside them.
-        for k in TextFormat.normalizedLinks(t.links, length: ns.length) {
+        for k in TextFormat.normalizedLinks(t.links, length: ns.length) where !TextStyleMark.isMark(k.url) {
             guard let url = URL(string: k.url) else { continue }
             links.removeAll { NSIntersectionRange($0.range, k.range).length > 0 }
             out.addAttribute(.foregroundColor, value: linkColor, range: k.range)

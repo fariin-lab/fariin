@@ -3354,6 +3354,23 @@ struct ReactionThumb: Hashable {
 /// LINKS (owner 2026-11-16, Format > Link like the reference app): an entry
 /// `[location, length, "l", "https://..."]` in the same array. Builds before it, and Android until
 /// it learns them, skip any kind but "b", so those readers see plain words.
+/// Italic, underline and strikethrough (owner 2026-12-19, Format menu). In the app they ride the
+/// links list as marker entries, the way custom emoji do, so every path that keeps links (send,
+/// edit, backup, scheduled, the send queue) keeps them with no plumbing of its own. On the wire each
+/// is its own kind, "i" / "u" / "s"; a reader that does not know a kind skips it and shows plain words.
+enum TextStyleMark: String, CaseIterable {
+    case italic = "i", underline = "u", strike = "s"
+
+    static let prefix = "fariin-style:"
+    var url: String { Self.prefix + rawValue }
+    static func of(_ url: String) -> TextStyleMark? {
+        guard url.hasPrefix(prefix) else { return nil }
+        return TextStyleMark(rawValue: String(url.dropFirst(prefix.count)))
+    }
+    static func isMark(_ url: String) -> Bool { url.hasPrefix(prefix) }
+    func link(_ r: NSRange) -> TextLink { TextLink(location: r.location, length: r.length, url: url) }
+}
+
 enum TextFormat {
     /// Sorted, clamped to `length`, overlaps and neighbours merged, empty spans dropped.
     static func normalized(_ rs: [NSRange], length: Int) -> [NSRange] {
@@ -3378,19 +3395,32 @@ enum TextFormat {
         // out as its own kind, "e", with the emoji's key; readers that skip "e" show the alt emoji.
         arr += links.map { l -> [Any] in
             if let key = CustomEmojiText.key(l.url) { return [l.location, l.length, "e", key] }
+            if let m = TextStyleMark.of(l.url) { return [l.location, l.length, m.rawValue] }
             return [l.location, l.length, "l", l.url]
         }
-        .filter { ($0[2] as? String) == "e" || !CustomEmojiText.isMarker(($0[3] as? String) ?? "") }
+        .filter { e in
+            let kind = e[2] as? String ?? ""
+            if kind == "e" || TextStyleMark(rawValue: kind) != nil { return true }
+            return !CustomEmojiText.isMarker((e.count > 3 ? e[3] as? String : nil) ?? "")
+        }
         guard let d = try? JSONSerialization.data(withJSONObject: arr) else { return nil }
         return String(data: d, encoding: .utf8)
     }
 
     /// The links in the wire form; a bad address or range is dropped.
     static func parseLinks(_ s: String, length: Int) -> [TextLink] {
-        guard s.contains("\"l\"") || s.contains("\"e\""), s.utf8.count <= 40_000, let d = s.data(using: .utf8),
+        guard s.contains("\"l\"") || s.contains("\"e\"") || s.contains("\"i\"") || s.contains("\"u\"")
+                || s.contains("\"s\""), s.utf8.count <= 40_000, let d = s.data(using: .utf8),
               let arr = (try? JSONSerialization.jsonObject(with: d)) as? [Any] else { return [] }
         var out: [TextLink] = []
-        for case let e as [Any] in arr.prefix(1000) where e.count >= 4 {
+        for case let e as [Any] in arr.prefix(1000) where e.count >= 3 {
+            // Italic / underline / strikethrough (owner 2026-12-19): back into their markers.
+            if let kind = e[2] as? String, let m = TextStyleMark(rawValue: kind),
+               let l = (e[0] as? NSNumber)?.intValue, let n = (e[1] as? NSNumber)?.intValue, n > 0 {
+                out.append(m.link(NSRange(location: l, length: n)))
+                continue
+            }
+            guard e.count >= 4 else { continue }
             // A custom emoji (owner 2026-11-28): back into the in-app link form, a known key only.
             if e[2] as? String == "e", let l = (e[0] as? NSNumber)?.intValue,
                let n = (e[1] as? NSNumber)?.intValue, let key = e[3] as? String, CustomReaction.isCustom(key), n > 0 {
@@ -3407,15 +3437,24 @@ enum TextFormat {
 
     /// Sorted, clamped to `length`, empty ones dropped; where two overlap the earlier one wins.
     static func normalizedLinks(_ ls: [TextLink], length: Int) -> [TextLink] {
+        // Style marks (owner 2026-12-19) may lie over links, emoji and each other: each kind is
+        // merged on its own, like bold, and comes after the links.
+        var marks: [TextLink] = []
+        if ls.contains(where: { TextStyleMark.isMark($0.url) }) {
+            for m in TextStyleMark.allCases {
+                let rs = ls.filter { TextStyleMark.of($0.url) == m }.map(\.range)
+                marks += normalized(rs, length: length).map(m.link)
+            }
+        }
         var out: [TextLink] = []
-        for k in ls.sorted(by: { $0.location < $1.location }) {
+        for k in ls.sorted(by: { $0.location < $1.location }) where !TextStyleMark.isMark(k.url) {
             guard k.location >= 0, k.length > 0, k.location < length else { continue }
             var c = k
             c.length = min(k.length, length - k.location)
             if let last = out.last, c.location < NSMaxRange(last.range) { continue }
             out.append(c)
         }
-        return out
+        return out + marks
     }
 
     /// Reads the wire form; anything malformed or out of range is dropped.
@@ -3429,6 +3468,30 @@ enum TextFormat {
             rs.append(NSRange(location: l, length: n))
         }
         return normalized(rs, length: length)
+    }
+
+    /// Draws the italic / underline / strikethrough marks among `links` onto `a` (owner 2026-12-19).
+    /// Italic keeps each run's own font (bold stays bold) and adds the slant.
+    static func applyStyles(_ links: [TextLink], to a: NSMutableAttributedString) {
+        for k in links {
+            guard let m = TextStyleMark.of(k.url), k.location >= 0, NSMaxRange(k.range) <= a.length else { continue }
+            switch m {
+            case .underline: a.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: k.range)
+            case .strike: a.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: k.range)
+            case .italic:
+                a.enumerateAttribute(.font, in: k.range) { v, r, _ in
+                    let f = (v as? UIFont) ?? .systemFont(ofSize: 17)
+                    a.addAttribute(.font, value: italic(f), range: r)
+                }
+            }
+        }
+    }
+
+    /// The same font with a slant; the font itself when the system has no italic of it.
+    static func italic(_ f: UIFont) -> UIFont {
+        guard !f.fontDescriptor.symbolicTraits.contains(.traitItalic),
+              let d = f.fontDescriptor.withSymbolicTraits(f.fontDescriptor.symbolicTraits.union(.traitItalic)) else { return f }
+        return UIFont(descriptor: d, size: f.pointSize)
     }
 
     static func spans(_ rs: [NSRange]) -> [[Int]]? {
@@ -3450,7 +3513,8 @@ enum TextFormat {
             let a = NSMutableAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 17)])
             for r in rs { a.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: 17), range: r) }
             // A custom emoji is copied as its alt emoji, never as a link (owner 2026-11-28).
-            for k in ls where !CustomEmojiText.isMarker(k.url) { if let u = URL(string: k.url) { a.addAttribute(.link, value: u, range: k.range) } }
+            for k in ls where !CustomEmojiText.isMarker(k.url) && !TextStyleMark.isMark(k.url) { if let u = URL(string: k.url) { a.addAttribute(.link, value: u, range: k.range) } }
+            TextFormat.applyStyles(ls, to: a)
             return try? a.data(from: NSRange(location: 0, length: a.length),
                                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
         }()
@@ -3487,6 +3551,20 @@ enum TextFormat {
                 let words = (a.string as NSString).substring(with: r)
                 guard TextLink.cleanURL(words) != url else { return }
                 ls.append(TextLink(location: r.location, length: r.length, url: url))
+            }
+            // Italic, underline, strikethrough (owner 2026-12-19), as markers beside the links.
+            let all = NSRange(location: 0, length: a.length)
+            a.enumerateAttribute(.font, in: all) { v, r, _ in
+                if let f = v as? UIFont, f.fontDescriptor.symbolicTraits.contains(.traitItalic) { ls.append(TextStyleMark.italic.link(r)) }
+            }
+            a.enumerateAttribute(.underlineStyle, in: all) { v, r, _ in
+                // A linked word's own line is the link's, not an underline.
+                if let n = v as? Int, n != 0, a.attribute(.link, at: r.location, effectiveRange: nil) == nil {
+                    ls.append(TextStyleMark.underline.link(r))
+                }
+            }
+            a.enumerateAttribute(.strikethroughStyle, in: all) { v, r, _ in
+                if let n = v as? Int, n != 0 { ls.append(TextStyleMark.strike.link(r)) }
             }
             // HTML ends with a line break of its own; the bold must not reach past the words.
             var text = a.string

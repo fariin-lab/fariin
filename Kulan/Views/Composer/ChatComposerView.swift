@@ -999,7 +999,7 @@ final class ChatComposerView: UIView {
             // Setting `text` drops every attribute: bring the bold spans back (an edit's own, or
             // the ones the rewrite did not touch). Custom emoji (2026-11-28) come back with the links.
             let oldText = fieldText
-            let oldBold = currentBold(), oldLinks = currentLinks() + CustomEmojiText.fieldLinks(textView.textStorage)
+            let oldBold = currentBold(), oldLinks = currentLinks() + CustomEmojiText.fieldLinks(textView.textStorage) + currentStyles()
             resetTypingAttributes()
             textView.text = s.text
             let kept = ComposerFormat.takePrefill(for: s.text)
@@ -2364,6 +2364,12 @@ extension ChatComposerView: UITextViewDelegate {
             piece.addAttribute(.font, value: boldFont, range: r)
         }
         for k in TextFormat.normalizedLinks(links, length: piece.length) {
+            if let m = TextStyleMark.of(k.url) {
+                // Marked here; `TextFormat.applyStyles` draws the slant or the line.
+                piece.addAttribute(Self.key(m), value: m.rawValue, range: k.range)
+                TextFormat.applyStyles([k], to: piece)
+                continue
+            }
             piece.addAttributes([.composerLink: k.url, .foregroundColor: linkColor], range: k.range)
         }
         let storage = textView.textStorage
@@ -2386,7 +2392,16 @@ extension ChatComposerView: UITextViewDelegate {
         // Link (owner 2026-11-16, the reference app's Format > Link): the chosen words open an address.
         // Only over words: spaces and line breaks at either end of the selection stay outside the
         // link, and a selection of nothing but spaces offers no Link (2026-11-19 review).
-        var children: [UIMenuElement] = [bold]
+        // Italic, Underline, Strikethrough (owner 2026-12-19), after Bold as in the system's own
+        // text menus.
+        let styles: [UIMenuElement] = [
+            (TextStyleMark.italic, "Italic", "italic"),
+            (TextStyleMark.underline, "Underline", "underline"),
+            (TextStyleMark.strike, "Strikethrough", "strikethrough"),
+        ].map { m, title, icon in
+            UIAction(title: title, image: UIImage(systemName: icon)) { [weak self] _ in self?.toggleStyle(m, range) }
+        }
+        var children: [UIMenuElement] = [bold] + styles
         if let words = Self.trimmedRange(range, in: tv.textStorage.string as NSString) {
             children.append(UIAction(title: "Link", image: UIImage(systemName: "link")) { [weak self] _ in
                 self?.askLink(words, selection: range)
@@ -2424,10 +2439,94 @@ extension ChatComposerView: UITextViewDelegate {
             storage.addAttribute(.composerBold, value: true, range: range)
             storage.addAttribute(.font, value: boldFont, range: range)
         }
+        restyleItalic(range)
         storage.endEditing()
         textView.selectedRange = selected
         resetTypingAttributes()
         textViewDidChange(textView)   // height and the stored spans
+    }
+
+    // MARK: Italic / Underline / Strikethrough (owner 2026-12-19)
+
+    private static func key(_ m: TextStyleMark) -> NSAttributedString.Key {
+        switch m {
+        case .italic: return .composerItalic
+        case .underline: return .composerUnderline
+        case .strike: return .composerStrike
+        }
+    }
+
+    /// On if any of the range lacks it, else off again; the same rule as Bold.
+    private func toggleStyle(_ m: TextStyleMark, _ range: NSRange) {
+        let storage = textView.textStorage
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        let key = Self.key(m)
+        var all = true
+        storage.enumerateAttribute(key, in: range) { v, _, stop in
+            if v == nil { all = false; stop.pointee = true }
+        }
+        let selected = textView.selectedRange
+        storage.beginEditing()
+        if all { storage.removeAttribute(key, range: range) } else { storage.addAttribute(key, value: m.rawValue, range: range) }
+        paintStyle(m, range)
+        storage.endEditing()
+        textView.selectedRange = selected
+        resetTypingAttributes()
+        textViewDidChange(textView)
+    }
+
+    /// What the mark looks like in the field, from the mark itself.
+    private func paintStyle(_ m: TextStyleMark, _ range: NSRange) {
+        let storage = textView.textStorage
+        switch m {
+        case .italic:
+            restyleItalic(range)
+        case .underline, .strike:
+            let look: NSAttributedString.Key = m == .underline ? .underlineStyle : .strikethroughStyle
+            storage.enumerateAttribute(Self.key(m), in: range) { v, r, _ in
+                if v == nil { storage.removeAttribute(look, range: r) }
+                else { storage.addAttribute(look, value: NSUnderlineStyle.single.rawValue, range: r) }
+            }
+        }
+    }
+
+    /// Each run's font from its marks: bold or regular, slanted where the italic mark is.
+    private func restyleItalic(_ range: NSRange) {
+        let storage = textView.textStorage
+        guard NSMaxRange(range) <= storage.length else { return }
+        storage.enumerateAttributes(in: range) { a, r, _ in
+            guard a[.attachment] == nil else { return }
+            let upright = Self.looksBold(a) ? boldFont : baseFont
+            storage.addAttribute(.font, value: a[.composerItalic] != nil ? TextFormat.italic(upright) : upright, range: r)
+        }
+    }
+
+    /// The italic / underline / strikethrough marks in the field now, as link-list markers.
+    fileprivate func currentStyles() -> [TextLink] {
+        let storage = textView.textStorage
+        let whole = NSRange(location: 0, length: storage.length)
+        var out: [TextLink] = []
+        for m in TextStyleMark.allCases {
+            var rs: [NSRange] = []
+            storage.enumerateAttribute(Self.key(m), in: whole) { v, r, _ in if v != nil { rs.append(r) } }
+            out += TextFormat.normalized(rs, length: storage.length).map(m.link)
+        }
+        return out
+    }
+
+    /// Puts style markers back on freshly set text (an edit, a paste, a rewrite).
+    private func applyStyles(_ links: [TextLink]) {
+        let storage = textView.textStorage
+        guard storage.length > 0 else { return }
+        let whole = NSRange(location: 0, length: storage.length)
+        for m in TextStyleMark.allCases { storage.removeAttribute(Self.key(m), range: whole) }
+        storage.removeAttribute(.underlineStyle, range: whole)
+        storage.removeAttribute(.strikethroughStyle, range: whole)
+        for k in links {
+            guard let m = TextStyleMark.of(k.url), NSMaxRange(k.range) <= storage.length else { continue }
+            storage.addAttribute(Self.key(m), value: m.rawValue, range: k.range)
+        }
+        for m in TextStyleMark.allCases { paintStyle(m, whole) }
     }
 
     // MARK: Link (owner 2026-11-16)
@@ -2672,7 +2771,7 @@ extension ChatComposerView: UITextViewDelegate {
         let storage = textView.textStorage
         var out: [TextLink] = []
         storage.enumerateAttribute(.composerLink, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
-            guard let u = v as? String else { return }
+            guard let u = v as? String, !TextStyleMark.isMark(u) else { return }
             if let last = out.last, last.url == u, NSMaxRange(last.range) == r.location {
                 out[out.count - 1].length += r.length
             } else {
@@ -2701,6 +2800,8 @@ extension ChatComposerView: UITextViewDelegate {
         var ta = textView.typingAttributes
         ta[.font] = baseFont
         ta[.composerBold] = nil
+        ta[.composerItalic] = nil; ta[.composerUnderline] = nil; ta[.composerStrike] = nil
+        ta[.underlineStyle] = nil; ta[.strikethroughStyle] = nil
         // Typing after a custom emoji must not carry its picture or key (2026-11-28).
         ta[.attachment] = nil
         ta[CustomEmojiText.keyAttribute] = nil
@@ -2725,7 +2826,8 @@ extension ChatComposerView: UITextViewDelegate {
     fileprivate func applyBold(_ ranges: [NSRange], links: [TextLink] = []) {
         let storage = textView.textStorage
         let rs = TextFormat.normalized(ranges, length: storage.length)
-        let ls = TextFormat.normalizedLinks(links.filter { !CustomEmojiText.isMarker($0.url) }, length: storage.length)
+        let ls = TextFormat.normalizedLinks(links.filter { !CustomEmojiText.isMarker($0.url) && !TextStyleMark.isMark($0.url) },
+                                            length: storage.length)
         if storage.length > 0 {
             let whole = NSRange(location: 0, length: storage.length)
             storage.beginEditing()
@@ -2742,6 +2844,7 @@ extension ChatComposerView: UITextViewDelegate {
             for k in ls {
                 storage.addAttributes([.composerLink: k.url, .foregroundColor: linkColor], range: k.range)
             }
+            applyStyles(links)
             storage.endEditing()
             applyCustomEmoji(links)
         }
@@ -2759,7 +2862,7 @@ extension ChatComposerView: UITextViewDelegate {
 
     private func noteFormat() {
         ComposerFormat.note(text: fieldText, bold: formatAllowed ? currentBold() : [],
-                            links: formatAllowed ? currentLinks() + CustomEmojiText.fieldLinks(textView.textStorage) : [])
+                            links: formatAllowed ? currentLinks() + CustomEmojiText.fieldLinks(textView.textStorage) + currentStyles() : [])
     }
 
     // MARK: Custom emoji in text (owner 2026-11-28, `CustomEmojiText`; @v only, `CustomEmojiAccess`)
@@ -2854,6 +2957,11 @@ extension ChatComposerView: UITextViewDelegate {
 private extension NSAttributedString.Key {
     /// Marks bold the person chose in the composer (the font alone cannot tell it from a mention).
     static let composerBold = NSAttributedString.Key("kulan.composerBold")
+    /// Italic / underline / strikethrough marks in the field (owner 2026-12-19); the value is the
+    /// `TextStyleMark` raw value. One key each, so a word can carry all three.
+    static let composerItalic = NSAttributedString.Key("kulan.composerItalic")
+    static let composerUnderline = NSAttributedString.Key("kulan.composerUnderline")
+    static let composerStrike = NSAttributedString.Key("kulan.composerStrike")
     /// The address of words the person linked (Format > Link, owner 2026-11-16).
     static let composerLink = NSAttributedString.Key("kulan.composerLink")
 }

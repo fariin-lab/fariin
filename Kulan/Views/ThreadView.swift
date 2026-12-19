@@ -3535,7 +3535,7 @@ struct ThreadView: View {
     private func sendStagedForward(_ f: StagedForward, text: String) {
         if !text.isEmpty {
             if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
-               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) }),   // custom emoji are not links (2026-11-28)
+               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) && !TextStyleMark.isMark($0.url) }),   // custom emoji are not links (2026-11-28)
                sendHeldBack(.sendLinks, .links) { return }
             // Words after a forward are a second message: a slowed group would remove one of them.
             if isGroup, conversation?.slowsMember(me) == true {
@@ -10462,7 +10462,7 @@ struct ThreadView: View {
         if let q = quoting, editingMessage == nil, !DemoMode.isDemoConversation(cid), text.count <= 2500 {
             // Links off here applies to a quote's words too (5-angle check: it went round the rule).
             if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
-               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) }),   // custom emoji are not links (2026-11-28)
+               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) && !TextStyleMark.isMark($0.url) }),   // custom emoji are not links (2026-11-28)
                sendHeldBack(.sendLinks, .links) { return }
             if slowModeHeldBack() { return }
             sendQuote(q, text: text)
@@ -10509,7 +10509,7 @@ struct ThreadView: View {
         // Links off for me (the group's switch or my own restriction): the server would refuse
         // the whole message, so it stays in the field and the notice says why (2026-10-19).
         if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
-               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) }),   // custom emoji are not links (2026-11-28)
+               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) && !TextStyleMark.isMark($0.url) }),   // custom emoji are not links (2026-11-28)
            sendHeldBack(.sendLinks, .links) { return }
         if slowModeHeldBack() { return }
         // A CHANNEL POST'S LINK SHOWS THE POST (owner 2026-11-08): the post is quoted on the way out,
@@ -10637,7 +10637,7 @@ struct ThreadView: View {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, editingMessage == nil, !DemoMode.isDemoConversation(cid) else { return }
         if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
-               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) }),   // custom emoji are not links (2026-11-28)
+               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) && !TextStyleMark.isMark($0.url) }),   // custom emoji are not links (2026-11-28)
            sendHeldBack(.sendLinks, .links) { return }
         let typed = input
         let keptMentions = mentionMap
