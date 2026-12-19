@@ -216,7 +216,7 @@ struct ThreadView: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var editImage: EditImageWrap?     // single picked/captured photo → chat editor
     /// A screenshot taken outside the app just before this chat opened (`RecentScreenshot`).
-    @State private var screenshotOffer: RecentScreenshot.Offer?
+    @State private var outsideShotOffer: RecentScreenshot.Offer?
     @State private var composerOnScreen = false
     @State private var panelEditImage: EditImageWrap?   // picked FROM the attach sheet → editor OVER the sheet (X returns to it)
     @State private var panelVideoApprove: VideoWrap?    // video picked FROM the sheet → trim editor OVER the sheet (X returns to it)
@@ -1701,10 +1701,10 @@ struct ThreadView: View {
     /// this chat opened: its picture and an X, above the composer on the leading side, gone 10 s
     /// after it appears. A tap opens it in the photo editor, the same as picking one photo.
     @ViewBuilder private var screenshotCard: some View {
-        if let offer = screenshotOffer, composerOnScreen, !searchActive, !selecting, !preview {
+        if let offer = outsideShotOffer, composerOnScreen, !searchActive, !selecting, !preview {
             HStack(spacing: 8) {
                 Button {
-                    screenshotOffer = nil
+                    outsideShotOffer = nil
                     Task { @MainActor in
                         if let ui = await RecentScreenshot.shared.fullImage(offer) {
                             editImage = EditImageWrap(image: ui)
@@ -1725,7 +1725,7 @@ struct ThreadView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Send the screenshot you just took")
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) { screenshotOffer = nil }
+                    withAnimation(.easeOut(duration: 0.2)) { outsideShotOffer = nil }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .semibold))
@@ -1749,12 +1749,12 @@ struct ThreadView: View {
         guard !preview, !inReplyThread else { return }
         for wait in [UInt64(300_000_000), 1_500_000_000] {
             try? await Task.sleep(nanoseconds: wait)
-            if Task.isCancelled || screenshotOffer != nil { return }
+            if Task.isCancelled || outsideShotOffer != nil { return }
             if let offer = await RecentScreenshot.shared.takeOffer() {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { screenshotOffer = offer }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { outsideShotOffer = offer }
                 try? await Task.sleep(nanoseconds: UInt64(RecentScreenshot.window * 1_000_000_000))
-                if screenshotOffer?.id == offer.id {
-                    withAnimation(.easeOut(duration: 0.25)) { screenshotOffer = nil }
+                if outsideShotOffer?.id == offer.id {
+                    withAnimation(.easeOut(duration: 0.25)) { outsideShotOffer = nil }
                 }
                 return
             }
