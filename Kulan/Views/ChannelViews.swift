@@ -135,51 +135,7 @@ struct ChannelFollowerBar: View {
 
     private var muted: Bool { follows.entry(conv.id)?.isMuted ?? false }
 
-    /// ⛔ ADD TO NEWS (owner 2026-12-04 later, his News tab icon, the stacked cards). Not followed:
-    /// one tap is a News-only follow (Added, not Chats). News only: filled, its menu takes it out.
-    /// In Chats: its menu moves it to News only (out of Chats, still in News).
-    @ViewBuilder private var newsButton: some View {
-        let state = NewsChannelNews.shared.status(conv.id)
-        switch state {
-        case .none:
-            Button { setNews(add: true) } label: { ChannelViewerBar.round(asset: "ic_stories_stack") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add to News")
-        case .newsOnly:
-            Menu {
-                Button("Remove from News", role: .destructive) { setNews(add: false) }
-            } label: { ChannelViewerBar.round(asset: "ic_stories_stack_fill") }
-            // Owner 2026-12-08 "where's add news button": the menu's own style left an empty spot.
-            // Plain + no indicator, as the app's other round glass menus (AttachFilesPage, viewer Save).
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .accessibilityLabel("In News")
-        case .chats:
-            Menu {
-                Button { setNews(move: true) } label: {
-                    Label("Move to News", image: "ic_stories_stack")
-                    Text("Leaves Chats, stays in News")
-                }
-            } label: { ChannelViewerBar.round(asset: "ic_stories_stack") }
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .accessibilityLabel("News options")
-        }
-    }
-
-    private func setNews(add: Bool = false, move: Bool = false) {
-        let id = conv.id
-        Task { @MainActor in
-            do {
-                if move { _ = try await NewsChannelNews.shared.setNews(cid: id, on: true) }
-                else if add { _ = try await NewsChannelNews.shared.addToNews(cid: id) }
-                else { _ = try await NewsChannelNews.shared.setNews(cid: id, on: false) }
-                ToastNotice.show(move ? "Moved to News" : add ? "Added to News" : "Removed from News")
-            } catch {
-                ToastNotice.show(NewsError(channelError: error).barWords)
-            }
-        }
-    }
+    private var newsButton: some View { ChannelNewsButton(cid: conv.id) }
 
     private func setMute(_ until: Double) {
         // No buzz (owner 2026-10-31: "remove the vibrate" on Mute / Unmute).
@@ -2361,4 +2317,59 @@ struct SimilarChannelsSection: View {
         }
         .task(id: cid) { list = await SimilarChannels.load(cid) }
     }
+}
+
+/// ⛔ THE ADD TO NEWS ROUND BUTTON, left of Mute (owner 2026-12-04 later, his News tab icon). Its own
+/// view since 2026-12-19 (owner: "add News button not appearing on all channels"): a followed
+/// public channel draws `NewsChannelBar`, which never had it; only the old bar did, and that one
+/// is only left for private channels. Both bars use this one now.
+struct ChannelNewsButton: View {
+    let cid: String
+
+    /// ⛔ ADD TO NEWS (owner 2026-12-04 later, his News tab icon, the stacked cards). Not followed:
+    /// one tap is a News-only follow (Added, not Chats). News only: filled, its menu takes it out.
+    /// In Chats: its menu moves it to News only (out of Chats, still in News).
+    var body: some View {
+        let state = NewsChannelNews.shared.status(cid)
+        switch state {
+        case .none:
+            Button { setNews(add: true) } label: { ChannelViewerBar.round(asset: "ic_stories_stack") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add to News")
+        case .newsOnly:
+            Menu {
+                Button("Remove from News", role: .destructive) { setNews(add: false) }
+            } label: { ChannelViewerBar.round(asset: "ic_stories_stack_fill") }
+            // Owner 2026-12-08 "where's add news button": the menu's own style left an empty spot.
+            // Plain + no indicator, as the app's other round glass menus (AttachFilesPage, viewer Save).
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("In News")
+        case .chats:
+            Menu {
+                Button { setNews(move: true) } label: {
+                    Label("Move to News", image: "ic_stories_stack")
+                    Text("Leaves Chats, stays in News")
+                }
+            } label: { ChannelViewerBar.round(asset: "ic_stories_stack") }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("News options")
+        }
+    }
+
+    private func setNews(add: Bool = false, move: Bool = false) {
+        let id = cid
+        Task { @MainActor in
+            do {
+                if move { _ = try await NewsChannelNews.shared.setNews(cid: id, on: true) }
+                else if add { _ = try await NewsChannelNews.shared.addToNews(cid: id) }
+                else { _ = try await NewsChannelNews.shared.setNews(cid: id, on: false) }
+                ToastNotice.show(move ? "Moved to News" : add ? "Added to News" : "Removed from News")
+            } catch {
+                ToastNotice.show(NewsError(channelError: error).barWords)
+            }
+        }
+    }
+
 }

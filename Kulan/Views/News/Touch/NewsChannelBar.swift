@@ -69,6 +69,11 @@ struct NewsChannelBar: View {
         // "add chat" and Search round buttons arrive once they follow.
         let sides = label != .addToNews
         HStack(spacing: ChannelViewerBar.spacing) {
+            // Add to News, left of Mute (owner 2026-12-19: "not appearing on all channels"; this bar
+            // never had it). A follower of a public channel, once the side buttons show.
+            if sides, canAddToNews, !member {
+                ChannelNewsButton(cid: cid).transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
             NewsChannelIsland(text: centreText(label, f), filled: label.filled, pressed: pressed, settle: settle)
                 .overlay { control(label, f) }
                 .frame(maxWidth: .infinity)

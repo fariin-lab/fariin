@@ -3811,6 +3811,7 @@ struct ThreadView: View {
             if let photo = p.photoUrl { data["avatarUrl"] = photo }
             if p.isChannel {
                 data["channel"] = true; data["followerCount"] = p.memberCount; data["isPublic"] = true
+                data["username"] = p.username   // isPublic needs the @name too (owner 2026-12-19: no Add to News)
                 addChannelCard(p, to: &data)
             }
             return Conversation(id: cid, data: data)
@@ -3821,6 +3822,7 @@ struct ThreadView: View {
         // A channel seen from outside draws its posts as the channel's (2026-10-28).
         if g.isChannel {
             data["channel"] = true; data["followerCount"] = g.memberCount; data["isPublic"] = true
+            data["username"] = g.username   // isPublic needs the @name too (owner 2026-12-19: no Add to News)
             addChannelCard(g, to: &data)
         }
         return Conversation(id: cid, data: data)
