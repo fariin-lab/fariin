@@ -333,7 +333,9 @@ struct ThreadSkeleton: View {
             case .unknown: Color.clear
             }
         }
-        .overlay(alignment: .top) { SlowLoadNote().padding(.top, 110) }
+        // A channel has no pinned bar there: the note sits right under the header (owner 2026-12-19,
+        // it floated over the third post). A chat keeps the room its pinned bar takes.
+        .overlay(alignment: .top) { SlowLoadNote().padding(.top, kind == .channel ? 20 : 110) }
     }
 
     /// Bottom-anchored like the bubbles: soft cards from the foot up to the top, faded in; clipped,

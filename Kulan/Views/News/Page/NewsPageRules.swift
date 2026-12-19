@@ -94,7 +94,7 @@ enum NewsPageRules {
     static func menuActions(segment: NewsSegment, topicsAvailable: Bool = false) -> [NewsMenuAction] {
         var out: [NewsMenuAction] = [.reload]
         if segment == .added { out.append(.markAllRead) }
-        if segment == .forYou { out.append(.hiddenChannels) }
+        // Hidden Channels left the menu (owner 2026-12-19): it lives in News Settings.
         if segment == .forYou, topicsAvailable { out.append(.filterTopics) }
         out.append(.settings)
         out.append(.mode(.compact))

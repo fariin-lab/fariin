@@ -188,8 +188,11 @@ struct BubbleStylesPage: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                // Blue, as the main action of the sheet (owner 2026-12-19, Save ringed).
                 Button("Save") { save() }
                     .fontWeight(.semibold)
+                    .buttonStyle(.glassProminent).tint(.blue)
+                    .foregroundStyle(.white)
                     .disabled(selected == savedStyle && decorOn == BubbleStyles.decorations && !colorTouched)
             }
         }

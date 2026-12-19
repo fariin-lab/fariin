@@ -700,7 +700,8 @@ enum PlusBadgeStyle {
     /// Owner 2026-12-02 (twice): seal-height made it too big next to the name (22 pt wide), the old
     /// square fit too small (11.5 pt tall). Middle: the star is 1.3 seal-heights WIDE (about 19.5 x
     /// 13.3 pt beside a 15 pt seal), so it reads as the same weight as the verified tick.
-    static let widthPerSeal: CGFloat = 1.3
+    // Owner 2026-12-19 ("premium badges looks big", chat list ringed): 1.3 -> 1.15.
+    static let widthPerSeal: CGFloat = 1.15
     static func side(slot: CGFloat) -> CGFloat { VerifiedMark.drawnHeight(slot: slot) * widthPerSeal / artWidth }
 
     /// The width the star takes beside a name: its art, without the square's empty sides.
