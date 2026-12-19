@@ -607,7 +607,10 @@ struct ChatFolderBar: View {
 
     /// A first guess at the bar's height, used only until the chat list has measured the real one
     /// (`ChatsView.folderBarMeasured`): 4 above the All Media bar, 8 below it.
-    static let slotHeight: CGFloat = MediaTabBar.barHeight + 12
+    static let slotHeight: CGFloat = barHeight + 12
+    /// 44 pt (owner 2026-12-19: "folder height, the size the reference app uses"), the same as the
+    /// profile's tab bar (ProfileTabsSection.barHeight); the All Media bar stays 42.
+    static let barHeight: CGFloat = 44
 
     private var selectedIndex: Int {
         folders.firstIndex { $0.id == selected } ?? 0
@@ -621,7 +624,8 @@ struct ChatFolderBar: View {
                         badges: folders.map { stats[$0.id]?.badge ?? 0 },
                         badgesMuted: folders.map { stats[$0.id]?.badgeMuted ?? false },
                         animatesProgress: true,
-                        menu: { i in folders.indices.contains(i) ? menuItems(folders[i]) : [] })
+                        menu: { i in folders.indices.contains(i) ? menuItems(folders[i]) : [] },
+                        height: Self.barHeight)
                 .padding(.top, 4)
                 .padding(.bottom, 8)
             if let card {
