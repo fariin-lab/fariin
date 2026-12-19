@@ -1824,6 +1824,15 @@ enum ChatService {
         _ = sealMembersLock.withLock { sealMembersConfirmed.removeValue(forKey: cid) }
     }
 
+    /// A caption's Format spans (owner 2026-12-19): the caption field noted them under these exact
+    /// words (`CaptionFormat`); sealed like a text message's. Nil when there are none, or they
+    /// belong to other words, so the caption goes out plain.
+    private static func captionFormat(_ trimmed: String, members: [String]?, cid: String) async -> String? {
+        guard !trimmed.isEmpty, let f = CaptionFormat.take(for: trimmed) else { return nil }
+        if let members { return try? await sealedFormat(f.bold, links: f.links, text: trimmed, members: members, cid: cid) }
+        return try? await sealedPairFormat(f.bold, links: f.links, text: trimmed, cid: cid)
+    }
+
     /// Bold spans for `fmt` (TextFormat), sealed the way the text is; nil when nothing is bold.
     private static func sealedFormat(_ bold: [NSRange], links: [TextLink] = [], text t: String, members: [String], cid: String) async throws -> String? {
         let n = (t as NSString).length
@@ -2448,6 +2457,8 @@ enum ChatService {
             "type": "image", "enc": meta.asDict, "text": captionCipher, "imageUrl": url,
             "authorId": uid, "createdAt": FieldValue.serverTimestamp(), "clientTs": clientTs,
         ]
+        // The caption's Format spans (owner 2026-12-19, `CaptionFormat`), sealed like the caption.
+        if let fmt = await captionFormat(trimmedCaption, members: members, cid: cid) { imgMsg["fmt"] = fmt }
         if let replyEnc { imgMsg["replyTo"] = replyEnc }
         if let clientId { imgMsg["clientId"] = clientId }   // reconcile the optimistic bubble
         if viewOnce { imgMsg["viewOnce"] = true }           // view-once photo
@@ -2638,6 +2649,8 @@ enum ChatService {
             "type": "album", "albumSizes": tiles.map { [$0.width, $0.height] }, "text": captionCipher, "album": items,
             "authorId": uid, "createdAt": FieldValue.serverTimestamp(), "clientTs": clientTs,
         ]
+        // The caption's Format spans (owner 2026-12-19, `CaptionFormat`), sealed like the caption.
+        if let fmt = await captionFormat(trimmed, members: members, cid: cid) { msg["fmt"] = fmt }
         // The album's FIRST tile, blurred, for the same reason a photo and now a video carry one:
         // without it the grid falls through to the grey shimmer while its bytes arrive. One hash for
         // the message, matching the model, which holds a single `blurhash` per message.
@@ -2853,6 +2866,8 @@ enum ChatService {
             "type": "album", "album": out, "text": captionCipher,
             "authorId": uid, "createdAt": FieldValue.serverTimestamp(), "clientTs": clientTs,
         ]
+        // The caption's Format spans (owner 2026-12-19, `CaptionFormat`), sealed like the caption.
+        if let fmt = await captionFormat(trimmed, members: members, cid: cid) { msg["fmt"] = fmt }
         // The album's FIRST tile, blurred, for the same reason a photo and now a video carry one:
         // without it the grid falls through to the grey shimmer while its bytes arrive. One hash for
         // the message, matching the model, which holds a single `blurhash` per message.
@@ -3074,6 +3089,8 @@ enum ChatService {
             "text": captionCipher, "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
             "clientTs": clientTs, "uploading": true,
         ]
+        // The caption's Format spans (owner 2026-12-19, `CaptionFormat`), sealed like the caption.
+        if let fmt = await captionFormat(trimmedCaption, members: members, cid: cid) { msg["fmt"] = fmt }
         // A VIEW-ONCE VIDEO (owner 2026-11-29) carries the photo's fields: `viewOnce: true`, no
         // caption, no blurred sketch and no inline thumbnail (nothing of it shows before the one
         // view), and no chat-list picture.
@@ -3332,6 +3349,8 @@ enum ChatService {
             "text": captionCipher, "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
             "clientTs": clientTs, "uploading": true,
         ]
+        // The caption's Format spans (owner 2026-12-19, `CaptionFormat`), sealed like the caption.
+        if let fmt = await captionFormat(trimmedCaption, members: members, cid: cid) { msg["fmt"] = fmt }
         // A BLURRED SKETCH OF THE POSTER, the same one a photo has carried since it was added.
         //
         // Only `sendImage` ever computed one, so a received VIDEO had nothing to draw and fell all
@@ -3823,6 +3842,8 @@ enum ChatService {
             "text": captionCipher, "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
             "clientTs": Date().timeIntervalSince1970 * 1000,
         ]
+        // The caption's Format spans (owner 2026-12-19, `CaptionFormat`), sealed like the caption.
+        if let fmt = await captionFormat(trimmedCaption, members: members, cid: cid) { msg["fmt"] = fmt }
         if let clientId { msg["clientId"] = clientId }   // reconcile the optimistic bubble in place
         if forwarded {
             msg["forwarded"] = true

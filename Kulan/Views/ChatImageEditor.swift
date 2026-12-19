@@ -171,7 +171,7 @@ struct ChatImageEditor: View {
     @State private var sent = false   // see send()
     @State private var canvasSize: CGSize = .zero
     @State private var bottomChromeH: CGFloat = ChatImageEditor.lastChromeH   // measured live from the actual bottom bars (toolbar heights queried at runtime)
-    @FocusState private var captionFocused: Bool
+    @State private var captionFocused = false   // FormattedCaptionField's two-way focus
     @State private var captionTopY: CGFloat = 0
     @State private var chromeShown = false   // set true on appear; see chromeOverlay's opacity
 
@@ -765,12 +765,9 @@ struct ChatImageEditor: View {
                             .padding(.vertical, 9)
                     } else {
                         // Multi-line caption: 1 → ~7 lines, then scrolls.
-                        TextField("", text: $caption, prompt: Text("Add a caption…").foregroundColor(Color(.systemGray3)),
-                                  axis: .vertical)
-                            // One line with the keyboard down, the whole caption with it up (owner 2026-11-02).
-                            .lineLimit(captionFocused ? 1...7 : 1...1)
-                            .foregroundStyle(.white).focused($captionFocused)
-                    .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
+                        // Format menu in the caption (owner 2026-12-19, `FormattedCaptionField`): one line
+                        // with the keyboard down, up to 7 with it up (owner 2026-11-02), the cap inside.
+                        FormattedCaptionField(text: $caption, focused: $captionFocused, textColor: .white)
                             .padding(.vertical, 9)   // vertical centering for a single line
                     }
                     if allowViewOnce, AppFeature.on(.viewOnce) {

@@ -234,7 +234,7 @@ struct VideoApprovalView: View {
     @State private var caption = AttachDraftCaption.text
     @State private var playing = false   // PAUSED by default — plays only when the user taps play (user request)
     @State private var hd = false
-    @FocusState private var captionFocused: Bool
+    @State private var captionFocused = false   // FormattedCaptionField's two-way focus
 
     // Pinch-to-zoom + pan on the video preview (1×…4×), like the photo viewer.
     @State private var zoom: CGFloat = 1
@@ -685,12 +685,9 @@ struct VideoApprovalView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 9)
                 } else {
-                    TextField("", text: $caption, prompt: Text("Add a caption…").foregroundColor(Color(.systemGray3)),
-                              axis: .vertical)
-                        // One line with the keyboard down (owner 2026-11-02); with it up it grows to ~7 lines then scrolls
-                        .lineLimit(captionFocused ? 1...7 : 1...1)
-                        .foregroundStyle(.primary).focused($captionFocused)
-                            .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
+                    // Format menu in the caption (owner 2026-12-19, `FormattedCaptionField`): one line with
+                    // the keyboard down, up to 7 with it up (owner 2026-11-02), the length cap inside.
+                    FormattedCaptionField(text: $caption, focused: $captionFocused, textColor: .white)
                         .padding(.vertical, 9)
                 }
                 if offersViewOnce {

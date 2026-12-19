@@ -140,7 +140,7 @@ struct MediaApprovalView: View {
     /// A trim that could not be made (bug hunt H-104): the full videos go only after a yes.
     @State private var exportFailed = false
     @State private var sendFull: (() -> Void)?
-    @FocusState private var captionFocused: Bool
+    @State private var captionFocused = false   // FormattedCaptionField's two-way focus
     @State private var captionTopY: CGFloat = 0
 
     // Per-VIDEO trim state, keyed by item id (each video trims independently).
@@ -401,13 +401,9 @@ struct MediaApprovalView: View {
             }
             HStack(spacing: 10) {
                 // Multi-line caption: grows from 1 up to ~7 lines, then scrolls.
-                TextField("", text: $caption,
-                          prompt: Text("Add a caption…").foregroundColor(Color(.systemGray3)),
-                          axis: .vertical)
-                    // One line with the keyboard down, the whole caption with it up (owner 2026-11-02).
-                    .lineLimit(captionFocused ? 1...7 : 1...1)
-                    .foregroundStyle(.primary).focused($captionFocused)
-                    .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
+                // Format menu in the caption (owner 2026-12-19, `FormattedCaptionField`): one line with
+                // the keyboard down, up to 7 with it up (owner 2026-11-02), the length cap inside.
+                FormattedCaptionField(text: $caption, focused: $captionFocused, textColor: .white)
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .frame(minHeight: 40)
                     .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)

@@ -2954,7 +2954,7 @@ extension ChatComposerView: UITextViewDelegate {
     }
 }
 
-private extension NSAttributedString.Key {
+extension NSAttributedString.Key {   // also the caption field's (FormattedCaptionField)
     /// Marks bold the person chose in the composer (the font alone cannot tell it from a mention).
     static let composerBold = NSAttributedString.Key("kulan.composerBold")
     /// Italic / underline / strikethrough marks in the field (owner 2026-12-19); the value is the
