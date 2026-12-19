@@ -160,6 +160,7 @@ struct ProfileTabsSection: View {
             switch tab {
             case .media, .gifs: grid(items)
             case .voice, .files, .links: list(items)
+            case .groups: EmptyView()   // drawn from `groups`, never here
             }
             if items.count > (tab == .media || tab == .gifs ? Self.gridMax : Self.listMax) {
                 Button { onSeeAll() } label: {
