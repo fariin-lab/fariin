@@ -98,6 +98,29 @@ final class MessageStyleTests: XCTestCase {
         }
     }
 
+    func testWideScreensKeepAReadableLine() throws {
+        let (_, b) = try plan(row(text(long)), 1024)
+        XCTAssertLessThanOrEqual(b.text.width, BubbleMetrics.maxBubbleWidth(in: 1024) + 1)
+    }
+
+    func testAServiceLineHasNoPlate() throws {
+        for plain in [true, false] {
+            var m = row(text("Hi"), plain: plain)
+            m.dateHeader = NoticeRow(text: "Today", symbol: nil, style: .pill, tapTargetId: nil,
+                                     onWallpaper: false, wallpaperBlur: nil)
+            XCTAssertEqual(try XCTUnwrap(MessageRowLayout.plan(m, width: 393).dateHeader).bare, plain)
+        }
+    }
+
+    func testTheSelectionCircleIsLevelWithThePhoto() throws {
+        var m = row(text(long))
+        m.selecting = true
+        let (p, b) = try plan(m, 393)
+        XCTAssertEqual(try XCTUnwrap(p.checkbox).midY, try XCTUnwrap(b.avatar).midY, accuracy: 0.5)
+        // The dressed-up copy the list uses when Select opens agrees with a fresh plan.
+        XCTAssertEqual(MessageRowLayout.reselected(p, for: m).checkbox, p.checkbox)
+    }
+
     func testBubblesAreLeftAlone() throws {
         let (_, b) = try plan(row(text("Hi"), plain: false), 393)
         XCTAssertNil(b.plainReply)

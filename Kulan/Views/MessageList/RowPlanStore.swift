@@ -93,6 +93,8 @@ final class RowPlanStore {
         k.selecting = false
         k.wasSelecting = false
         k.selected = false
+        k.bandJoinsAbove = false
+        k.bandJoinsBelow = false
         k.selectionTint = 0
         k.highlighted = false
         return k

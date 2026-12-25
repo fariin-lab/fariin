@@ -58,6 +58,9 @@ struct SenderChrome: Equatable {
     /// The name inside the bubble and nothing else: no photo, no photo lane (a channel's quote post,
     /// owner 2026-11-07).
     var nameOnly: Bool = false
+    /// Last bubble of the cluster. Only read in a plain chat, where the photo is on the first one and
+    /// `showsAvatar` cannot say it (2026-12-25).
+    var endsRun: Bool = false
 }
 
 /// The tinted quote box inside a bubble that is a reply.
@@ -774,6 +777,10 @@ struct MessageRowModel: Equatable {
     var wallpaperBlur: WallpaperBlurState?
     /// The chat draws its messages plain (2026-12-25): the unread line wears chevrons.
     var plain: Bool = false
+    /// Plain, selecting: the row above / below is selected too, with no date or unread line between,
+    /// so the two bands are one. Decoration only, like `selected`.
+    var bandJoinsAbove: Bool = false
+    var bandJoinsBelow: Bool = false
 }
 
 extension BubbleBody {

@@ -139,7 +139,86 @@ final class MessageRowCell: UICollectionViewCell {
     func takeReactionGrowth() -> CGFloat { rowView.takeReactionGrowth() }
 
     /// The jump-to flash on this row's bubble (see `MessageRowView.performJumpHighlight`).
-    func performJumpHighlight() { rowView.performJumpHighlight() }
+    func performJumpHighlight() {
+        if case .bubble(let b)? = model?.content, b.plain { flashBand(BubblePalette.senderColor(b.sender?.colorSeed ?? "")) }
+        else { rowView.performJumpHighlight() }
+    }
+
+    // ── The band behind a plain row (2026-12-25) ──
+    // It lies under the row's view, not in it, so the row slides over it when Select opens.
+
+    private var selectionBand: CALayer?
+
+    private func makeBand(_ color: UIColor, joinsAbove: Bool, joinsBelow: Bool) -> CALayer? {
+        guard let plan = rowView.plan, let top = rowView.bandTop else { return nil }
+        let y = joinsAbove ? plan.contentTop : top
+        let band = CALayer()
+        band.frame = CGRect(x: PlainMetrics.bandInset, y: y,
+                            width: max(0, plan.width - PlainMetrics.bandInset * 2),
+                            height: max(0, plan.height + (joinsBelow ? 0 : 2) - y))
+        band.backgroundColor = color.resolvedColor(with: traitCollection).cgColor
+        band.cornerCurve = .continuous
+        band.cornerRadius = min(PlainMetrics.bandRadius, band.bounds.height / 2)
+        var corners: CACornerMask = []
+        if !joinsAbove { corners.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
+        if !joinsBelow { corners.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
+        band.maskedCorners = corners
+        contentView.layer.insertSublayer(band, at: 0)
+        return band
+    }
+
+    private func fade(_ band: CALayer, to value: Float, over duration: TimeInterval) {
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = value == 0 ? (band.presentation()?.opacity ?? band.opacity) : 0
+        a.toValue = value
+        a.duration = duration
+        a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if value == 0 { CATransaction.setCompletionBlock { band.removeFromSuperlayer() } }
+        band.opacity = value
+        band.add(a, forKey: "band.fade")
+        CATransaction.commit()
+    }
+
+    /// Selected: a band in the chat's accent, one piece with its selected neighbours.
+    private func syncSelectionBand(animated: Bool) {
+        guard let m = model, m.plain, m.selecting, m.selected else {
+            guard let band = selectionBand else { return }
+            selectionBand = nil
+            if animated { fade(band, to: 0, over: PlainMetrics.selectionBandFadeOut) } else { band.removeFromSuperlayer() }
+            return
+        }
+        // Laid again on every pass (the row or its neighbours may have changed); only a new one fades in.
+        let isNew = selectionBand == nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let running = selectionBand?.animation(forKey: "band.fade")
+        selectionBand?.removeFromSuperlayer()
+        selectionBand = makeBand(BubblePalette.hex(UInt32(m.selectionTint & 0xFFFFFF)).withAlphaComponent(PlainMetrics.selectionBandAlpha),
+                                 joinsAbove: m.bandJoinsAbove, joinsBelow: m.bandJoinsBelow)
+        if !isNew, let running { selectionBand?.add(running, forKey: "band.fade") }
+        CATransaction.commit()
+        if isNew, animated, let band = selectionBand { fade(band, to: 1, over: PlainMetrics.bandFadeIn) }
+    }
+
+    /// Jumped to (a reply, a search hit, a pin): a band in the writer's own colour, in, held, out.
+    private func flashBand(_ color: UIColor) {
+        guard let band = makeBand(color.withAlphaComponent(PlainMetrics.jumpBandAlpha),
+                                  joinsAbove: false, joinsBelow: false) else { return }
+        band.name = "band.jump"
+        fade(band, to: 1, over: PlainMetrics.bandFadeIn)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self, weak band] in
+            guard let self, let band, band.superlayer != nil else { return }
+            self.fade(band, to: 0, over: PlainMetrics.jumpBandFadeOut)
+        }
+    }
+
+    private func dropBands() {
+        selectionBand?.removeFromSuperlayer()
+        selectionBand = nil
+        contentView.layer.sublayers?.filter { $0.name == "band.jump" }.forEach { $0.removeFromSuperlayer() }
+    }
 
     /// 2026-10-17 chat stickers: the list's willDisplay / didEndDisplaying, so an animated sticker
     /// plays only while its row is on screen.
@@ -155,6 +234,9 @@ final class MessageRowCell: UICollectionViewCell {
 
     /// This row is part of a group sender's run (it can carry the run's photo).
     var hasRunSlot: Bool { rowView.runSlot != nil }
+
+    /// The photo heads the run and parks at the top (`MessageRowView.runsFromTop`).
+    var runsFromTop: Bool { rowView.runsFromTop }
 
     /// This row's run span in `cv`'s coordinates (see `MessageRowView.runSlot`).
     func runSlot(in cv: UIView) -> (uid: String, first: Bool, last: Bool, top: CGFloat, bottom: CGFloat)? {
@@ -321,6 +403,8 @@ final class MessageRowCell: UICollectionViewCell {
         // A group message's reply count, and nothing else, changed (owner 2026-12-01): the fade
         // used when the arrow appears (0.15 s) or goes (0.2 s); a new number just lays out again.
         let repliesFade: Double? = rowId == m.id ? model.flatMap { Self.repliesFade($0, m) } : nil
+        let sameRow = rowId == m.id
+        if !sameRow { dropBands() }
         rowId = m.id
         model = m
         self.cid = cid
@@ -341,7 +425,7 @@ final class MessageRowCell: UICollectionViewCell {
         let leaving = !m.selecting && m.wasSelecting
         fixedHost.frame = rowView.frame
         fixedHost.isHidden = false
-        defer { pinAvatar() }
+        defer { pinAvatar(); syncSelectionBand(animated: sameRow) }
         // ⛔ THE ROW IS NEVER REBUILT FOR THE SLIDE. `apply` seats it at its end with no motion, and
         // the slide is a layer animation on top, read from what was on screen a moment ago. So the
         // same move works on a recycled cell (it starts from nothing), and an X during the way in
@@ -388,6 +472,7 @@ final class MessageRowCell: UICollectionViewCell {
             rowView.apply(m, plan: plan, cid: cid)
         }
         pinAvatar()   // apply put the photo back at its planned place
+        syncSelectionBand(animated: true)
         rowView.animateDecorations(fromSelected: old.selected, fromHighlighted: old.highlighted)
     }
 
@@ -521,6 +606,7 @@ final class MessageRowCell: UICollectionViewCell {
             if case .notice = m.content { return true }
             rowView.setSelectedImmediately(!m.selected)
             model?.selected.toggle()
+            syncSelectionBand(animated: true)
             delegate?.rowCellDidToggleSelection(self)
             return true
         }
@@ -736,6 +822,7 @@ final class MessageRowCell: UICollectionViewCell {
         super.prepareForReuse()
         rowId = nil
         model = nil
+        dropBands()
         fwdPressed = false   // the row view lifts the tint itself (`MessageRowView.prepareForReuse`)
         // Owner audit 2026-10-06 chat #78: the slide the list adds to a reacted row's neighbours
         // rides the cell's own layer; a recycled cell must not carry it into the next row.
@@ -849,6 +936,7 @@ final class MessageRowCell: UICollectionViewCell {
             // a signature re-hash and a reconfigure to come back round.
             rowView.setSelectedImmediately(!m.selected)
             model?.selected.toggle()
+            syncSelectionBand(animated: true)
             delegate?.rowCellDidToggleSelection(self)
             return
         }

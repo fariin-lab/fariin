@@ -550,7 +550,7 @@ enum MessageRowModelBuilder {
             // so it takes its own soft colour there.
             if look.glass && !ctx.onWallpaper { return .solid(look.fill.first ?? 0xF2F2F7) }
             return BubbleStyles.fill(look)
-        } ?? (plain ? (liesOnPage(body) ? .clear : .received)
+        } ?? (plain ? (liesOnPage(body) ? .clear : .solid(PlainMetrics.page(dark: ctx.dark)))
               : isMe ? myFill(ctx) : pollCardSolid ? .received : receivedFill(ctx))
 
         let tick: BubbleTicks.Kind
@@ -608,14 +608,16 @@ enum MessageRowModelBuilder {
                 avatarUrl: ctx.avatarFor(msg.authorId),
                 verified: VerificationIndex.of(msg.authorId)?.showsBadge == true,
                 role: ctx.roleFor(msg.authorId),
-                roleColor: ctx.roleColorFor(msg.authorId))
+                roleColor: ctx.roleColorFor(msg.authorId),
+                endsRun: last)
         } else if plain, !ctx.isChannel {
             // A one-to-one chat: with no bubble, the photo and the name say whose words these are.
             sender = SenderChrome(
                 uid: msg.authorId, name: ctx.nameFor(msg.authorId), colorSeed: msg.authorId,
                 showsName: first, showsAvatar: first, startsRun: first,
                 avatarUrl: ctx.avatarFor(msg.authorId),
-                verified: VerificationIndex.of(msg.authorId)?.showsBadge == true)
+                verified: VerificationIndex.of(msg.authorId)?.showsBadge == true,
+                endsRun: last)
         } else if ctx.isChannel, let names = collabNames(msg, ctx: ctx), plain || !mediaBody {
             // ⛔ A COLLAB POST NAMES BOTH CHANNELS (owner 2026-12-19): "Kasim & Tech Daily" on top,
             // the original's channel first, the same words in both channels. Not over a picture
@@ -736,7 +738,7 @@ enum MessageRowModelBuilder {
             showsFailedBadge: authored && msg.sendState == .failed,
             // Theirs only, and only on a wallpaper — the reference guards it `hasWallpaper,
             // isIncoming`, and an outgoing bubble never wears one.
-            rim: (!isMe && ctx.onWallpaper) || bubbleStyle?.look(ctx.dark).glass == true,
+            rim: (!isMe && ctx.onWallpaper) || (plain && !liesOnPage(body)) || bubbleStyle?.look(ctx.dark).glass == true,
             // A story react-bar emoji can be swiped to reply too (owner 2026-11-08); it still takes
             // no long press and no reaction of its own.
             canSwipeToReply: msg.sendState == nil && !msg.deleted,
@@ -1718,8 +1720,8 @@ enum MessageRowModelBuilder {
             missedIncoming: incomingMissed, live: ringing || ongoing, video: video,
             // The call bubble follows the chat colour like every other sent bubble, instead of
             // always being the brand accent.
-            fill: mine ? myFill(ctx) : ctx.plain ? .received : receivedFill(ctx),
-            rim: !mine && ctx.onWallpaper,
+            fill: mine ? myFill(ctx) : ctx.plain ? .solid(PlainMetrics.page(dark: ctx.dark)) : receivedFill(ctx),
+            rim: !mine && (ctx.onWallpaper || ctx.plain),
             silenced: silenced,
             // In a group, whose call it was (owner 2026-10-20: "I don't know who is calling").
             // And in a plain one-to-one chat, where the photo lane is there for every message.

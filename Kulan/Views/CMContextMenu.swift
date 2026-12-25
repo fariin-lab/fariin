@@ -135,6 +135,8 @@ struct CMAction {
     var countdownTo: Date? = nil
     /// A "New" badge spot (`NewBadgeSpots`): the pill at the row's end while the panel has one on.
     var badge: String? = nil
+    /// A line to read, small and grey: it does not light up and a tap on it does nothing (2026-12-25).
+    var note: Bool = false
     let handler: () -> Void
 }
 
@@ -1029,6 +1031,7 @@ final class CMActionsCard: UIView {
     func selectHighlighted(at point: CGPoint) -> Bool {
         defer { clearHighlight() }
         guard let hit = row(at: point) else { return false }
+        guard !hit.action.note else { return }   // a line to read; the menu stays open
         onSelect?(hit.action)
         return true
     }
@@ -1056,7 +1059,7 @@ private final class CMActionRow: UIView {
     // thats i don't"). The rows read as one sheet; the highlight fill is the only row chrome.
 
     var isHighlighted: Bool = false {
-        didSet { highlight.isHidden = !isHighlighted }
+        didSet { highlight.isHidden = !isHighlighted || action.note }
     }
 
     init(action: CMAction) {
@@ -1069,9 +1072,9 @@ private final class CMActionRow: UIView {
         highlight.isHidden = true
         addSubview(highlight)
 
-        let color: UIColor = action.destructive ? .systemRed : .label
+        let color: UIColor = action.note ? .secondaryLabel : action.destructive ? .systemRed : .label
         title.text = action.title
-        title.font = .preferredFont(forTextStyle: .body)
+        title.font = .preferredFont(forTextStyle: action.note ? .subheadline : .body)
         title.adjustsFontSizeToFitWidth = true
         title.minimumScaleFactor = 0.7
         title.textColor = color

@@ -298,6 +298,8 @@ struct ThreadSkeleton: View {
     /// rather than guessing "chat" and turning into a channel a moment later.
     enum Kind { case chat, channel, unknown }
     var kind: Kind = .chat
+    /// A plain chat loads as photos, names and lines, not as bubbles (2026-12-25).
+    var plain = false
 
     private let rows: [(mine: Bool, w: CGFloat)] = [
         (false, 180), (false, 120), (true, 150), (false, 210), (true, 90),
@@ -328,14 +330,39 @@ struct ThreadSkeleton: View {
     var body: some View {
         Group {
             switch kind {
-            case .chat: bubbles
-            case .channel: channelPosts
+            case .chat: if plain { plainRows(photo: true) } else { bubbles }
+            case .channel: if plain { plainRows(photo: false) } else { channelPosts }
             case .unknown: Color.clear
             }
         }
         // A channel has no pinned bar there: the note sits right under the header (owner 2026-12-19,
         // it floated over the third post). A chat keeps the room its pinned bar takes.
         .overlay(alignment: .top) { SlowLoadNote().padding(.top, kind == .channel ? 20 : 110) }
+    }
+
+    private func plainRows(photo: Bool) -> some View {
+        GeometryReader { g in
+            let count = Int(g.size.height / 86) + 1
+            VStack(alignment: .leading, spacing: 18) {
+                Spacer(minLength: 0)
+                ForEach(0..<count, id: \.self) { i in
+                    let w = min(rows[i % rows.count].w * 1.35, g.size.width - 80)
+                    HStack(alignment: .top, spacing: 10) {
+                        if photo { SkeletonBlock(width: 34, height: 34, radius: 17) }
+                        VStack(alignment: .leading, spacing: 11) {
+                            SkeletonBlock(width: max(56, w * 0.35), height: 10, radius: 5)
+                            SkeletonBlock(width: w, height: 11, radius: 5.5)
+                            SkeletonBlock(width: w * 0.55, height: 11, radius: 5.5)
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+            }
+            .padding(.leading, photo ? 7 : 16)
+            .padding(.bottom, 12)
+            .frame(width: g.size.width, height: g.size.height, alignment: .bottomLeading)
+            .clipped()
+        }
     }
 
     /// Bottom-anchored like the bubbles: soft cards from the foot up to the top, faded in; clipped,

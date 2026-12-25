@@ -7102,10 +7102,24 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         cells.sort { $0.frame.minY < $1.frame.minY }
         let visibleBottom = collectionView.contentOffset.y + collectionView.bounds.height
             - collectionView.adjustedContentInset.bottom
+        let visibleTop = collectionView.contentOffset.y + collectionView.adjustedContentInset.top + 6
         typealias Slot = (uid: String, first: Bool, last: Bool, top: CGFloat, bottom: CGFloat)
         var run: [(cell: MessageRowCell, slot: Slot)] = []
         func close() {
             guard let head = run.first, let host = run.last else { return }
+            if head.cell.runsFromTop {
+                // Plain (2026-12-25): carried by the first row on screen, beside the name until that
+                // scrolls off, then waiting under the header until the run's end pushes it away.
+                let top = head.slot.first ? head.slot.top : -.greatestFiniteMagnitude
+                let end = host.slot.last ? host.slot.bottom : .greatestFiniteMagnitude
+                let y = min(max(top, visibleTop), max(top, end - BubbleMetrics.avatarSize))
+                // The first row reaching under the header may already be past it: the row holding the
+                // photo's own place carries it, so it is never cut with a row that leaves.
+                let carrier = run.last(where: { $0.cell.frame.minY <= y })?.cell ?? head.cell
+                for r in run { r.cell.placeRunAvatar(r.cell === carrier ? y : nil, in: cv) }
+                run = []
+                return
+            }
             let top = head.slot.first ? head.slot.top : -.greatestFiniteMagnitude
             let limit = host.slot.last ? host.slot.bottom : .greatestFiniteMagnitude
             let y = max(top, min(visibleBottom, limit) - BubbleMetrics.avatarSize)

@@ -212,6 +212,13 @@ enum BubblePalette {
     }
 
     static func rim(_ dark: Bool) -> UIColor { UIColor(Theme.bubbleRim(dark)) }
+    /// The hairline round this fill: a card in a plain chat is the page's own colour and lives by its
+    /// outline (2026-12-25); anything else wears the wallpaper rim.
+    static func rim(_ dark: Bool, over fill: BubbleFill) -> UIColor {
+        fill == .solid(PlainMetrics.page(dark: dark))
+            ? PlainMetrics.cardStroke.resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+            : rim(dark)
+    }
 
     /// ⚠️ THE APP'S ACCENT IS `.primary`, WHICH IS WHITE AT NIGHT — and `UIColor.tintColor` is NOT
     /// the same thing. KulanApp sets `.tint(.primary)`, a SwiftUI value that never reaches a UIKit

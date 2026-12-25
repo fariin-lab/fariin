@@ -1313,6 +1313,7 @@ struct ChatWallpaperBackground: View {
     private var pictureKey: String {
         let _ = store.version
         let w = store.wallpaper(for: cid)
+        if store.isPlain(cid) { return "plain" }   // its own page colour; a change of style crossfades too
         if case .photo(let id) = w { return "photo:\(id):\(store.libraryImage(id) != nil)" }
         return String(describing: w)
     }
@@ -1322,7 +1323,7 @@ struct ChatWallpaperBackground: View {
         let _ = store.version   // observe: re-render when the wallpaper is changed live from the picker
         switch store.wallpaper(for: cid) {
         case .none:
-            Theme.bg(dark)
+            if store.isPlain(cid) { Color(hex: PlainMetrics.page(dark: dark)) } else { Theme.bg(dark) }
         case .gradient(let id):
             if let g = ChatWallpapers.gradient(id) {
                 GradientWallpaperView(g: g, dark: dark)

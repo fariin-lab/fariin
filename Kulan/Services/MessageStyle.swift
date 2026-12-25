@@ -45,7 +45,9 @@ enum PlainMetrics {
     static let margin: CGFloat = 16
     static let nameToMeta: CGFloat = 6
     static let nameToText: CGFloat = 1
-    static let nameToBlock: CGFloat = 8
+    static let nameToBlock: CGFloat = 10
+    /// A file's or a voice note's round button crowds the name sooner than a picture's edge does.
+    static let nameToFile: CGFloat = 15
     /// Above the first message of a run, between two short texts of a run, and beside a block.
     static let runGap: CGFloat = 16
     static let lineGap: CGFloat = 3
@@ -62,6 +64,23 @@ enum PlainMetrics {
     static let connectorRadius: CGFloat = 11
     static let connectorGap: CGFloat = 4
 
+    // Selecting, and jumping to a message (`MessageRowCell`): a rounded band across the row.
+    static let bandInset: CGFloat = 8
+    static let bandOverName: CGFloat = 5.5
+    static let bandRadius: CGFloat = 24
+    static let selectionBandAlpha: CGFloat = 0.10
+    static let jumpBandAlpha: CGFloat = 0.12
+    static let bandFadeIn: TimeInterval = 0.2
+    static let selectionBandFadeOut: TimeInterval = 0.2
+    static let jumpBandFadeOut: TimeInterval = 0.4
+
+    /// The page of a plain chat, a touch softer than pure white and black, and the hairline round a
+    /// card on it (a poll, a place, a contact, a call): the card is the page's colour, outlined.
+    static func page(dark: Bool) -> UInt { dark ? 0x141415 : 0xF9F9FB }
+    static let cardStroke = UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 0x3A / 255, green: 0x3A / 255, blue: 0x3C / 255, alpha: 1)
+        : UIColor(red: 0xDC / 255, green: 0xDC / 255, blue: 0xE1 / 255, alpha: 1) }
+
     /// The four fading chevrons at each end of the unread line (`ChevronTrailView`).
     static let chevronTrail = CGSize(width: 43, height: 5)
 }
@@ -70,18 +89,32 @@ enum PlainMetrics {
 /// words on a deep version of it at night).
 enum SoftTint {
     static func fill(_ hex: UInt, dark: Bool) -> UInt {
+        let (h, s, _) = hsb(hex)
+        // Black, white and grey have no hue to keep: a neutral, a step darker than the cards.
+        guard s >= 0.06 else { return dark ? 0x3A3A3C : 0xEBEBF0 }
+        let out = dark ? UIColor(hue: h, saturation: min(max(s, 0.2), 0.45), brightness: 0.3, alpha: 1)
+                       : UIColor(hue: h, saturation: min(max(s, 0.14), 0.28), brightness: 0.98, alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
+        out.getRed(&r, green: &g, blue: &bl, alpha: &a)
+        func byte(_ v: CGFloat) -> UInt { UInt((min(max(v, 0), 1) * 255).rounded()) }
+        return byte(r) << 16 | byte(g) << 8 | byte(bl)
+    }
+
+    private static func hsb(_ hex: UInt) -> (h: CGFloat, s: CGFloat, b: CGFloat) {
         let c = UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                         blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        // Black, white and grey have no hue to keep: a neutral, a step darker than the cards.
-        guard s >= 0.06 else { return dark ? 0x3A3A3C : 0xE6E6EB }
-        let out = dark ? UIColor(hue: h, saturation: min(max(s, 0.2), 0.45), brightness: 0.3, alpha: 1)
-                       : UIColor(hue: h, saturation: min(max(s, 0.14), 0.28), brightness: 0.98, alpha: 1)
-        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0
-        out.getRed(&r, green: &g, blue: &bl, alpha: &a)
-        func byte(_ v: CGFloat) -> UInt { UInt((min(max(v, 0), 1) * 255).rounded()) }
-        return byte(r) << 16 | byte(g) << 8 | byte(bl)
+        return (h, s, b)
+    }
+
+    /// Links on the soft bubble: a deep shade of its own colour by day, a light one at night. A grey
+    /// bubble has no colour to take, so its links are the ordinary blue.
+    static func link(on fill: UInt, dark: Bool) -> UIColor {
+        let c = hsb(fill)
+        guard c.s >= 0.06 else { return .systemBlue }
+        return dark ? UIColor(hue: c.h, saturation: 0.5, brightness: 0.95, alpha: 1)
+                    : UIColor(hue: c.h, saturation: 0.95, brightness: 0.62, alpha: 1)
     }
 
     static func ink(dark: Bool) -> UInt { dark ? 0xFFFFFF : 0x000000 }

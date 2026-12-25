@@ -1490,7 +1490,7 @@ struct ThreadView: View {
                     // takes it a few lines down: this screen is drawn ignoring the safe area, so the
                     // only place the real inset still exists is the window.
                     LiftReader(box: composerLift) { lift, _ in
-                        ThreadSkeleton(kind: skeletonKind)
+                        ThreadSkeleton(kind: skeletonKind, plain: chatIsPlain)
                             .padding(.top, Self.skeletonTopInset)
                             // 2026-10-27: the skeleton now fills from the bottom, so it stops above the
                             // composer (the same lift the jump arrow uses) instead of running under it.
@@ -5492,20 +5492,32 @@ struct ThreadView: View {
         let now = Date()
         // owner audit 2026-10-06 chat #45: one pass for grouping and dates, shared with the signatures.
         let geo = rowGeometry
+        // Plain, selecting (2026-12-25): neighbours that are both picked share one band.
+        let bands = ctx.plain && ctx.selecting && !ctx.selectedIds.isEmpty
+        func joins(_ i: Int) -> Bool {   // row i with the row above it
+            guard bands, i > 0, i < repo.items.count, i < geo.count else { return false }
+            let m = repo.items[i]
+            return ctx.selectedIds.contains(m.id) && ctx.selectedIds.contains(repo.items[i - 1].id)
+                && !geo[i].showDate && m.id != ctx.firstUnreadId
+        }
         for (idx, m) in repo.items.enumerated() {
             let g = idx < geo.count ? geo[idx] : RowGeometry(showDate: true, first: true, last: true, gap: 0, dateLabel: nil)
+            let above = joins(idx), below = joins(idx + 1)
             let probe = uikitRowProbe(m, geo: g, ctx: ctx, now: now)
-            if reuse, let probe, let old = cache.rows[m.rowId], old.probe == probe {
+            if reuse, let probe, let old = cache.rows[m.rowId], old.probe == probe,
+               old.model.bandJoinsAbove == above, old.model.bandJoinsBelow == below {
                 out[m.rowId] = old.model
                 memo[m.rowId] = old
                 continue
             }
-            guard let model = MessageRowModelBuilder.model(
+            guard var model = MessageRowModelBuilder.model(
                 for: m, at: idx, ctx: ctx,
                 isFirstInCluster: g.first,
                 isLastInCluster: g.last,
                 dateHeader: g.showDate ? (g.dateLabel ?? dayLabel(m.createdAt)) : nil,
                 topSpacing: g.gap) else { continue }
+            model.bandJoinsAbove = above
+            model.bandJoinsBelow = below
             out[m.rowId] = model
             if let probe, Self.uikitMemoable(model) { memo[m.rowId] = UikitRowMemo(probe: probe, model: model) }
             if !changed, cache.models[m.rowId] != model { changed = true }
@@ -5750,6 +5762,17 @@ struct ThreadView: View {
         if n == 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { inputFocused = true }
         }
+    }
+
+    /// A plain message of a run carries no time of its own, so its menu opens with when it was sent
+    /// (owner 2026-12-25). A line to read, not a button.
+    private func plainSentLine(_ rowId: String, over actions: [CMAction]) -> [CMAction] {
+        guard chatIsPlain, !actions.isEmpty, let i = repo.indexById[rowId], i < repo.items.count else { return [] }
+        let m = repo.items[i]
+        let channel = conversation?.isChannel == true
+        guard m.authorId != me || channel, !m.isSystem, m.pinNotice == nil else { return [] }
+        let time = m.createdAt.formatted(date: .omitted, time: .shortened)
+        return [CMAction(title: "Sent \(dayLabel(m.createdAt)), \(time)", icon: "clock", note: true) {}]
     }
 
     private func customMenuActions(for rowId: String) -> [CMAction] {
@@ -7300,7 +7323,8 @@ struct ThreadView: View {
             // A channel's follower has no Select (owner 2026-10-31): nothing of theirs to pick for.
             customMenuActions: { id in
                 let all = replyThreadMenu(customMenuActions(for: id), rowId: id)
-                return selectionShowsDelete ? all : all.filter { $0.title != "Select" }
+                let shown = selectionShowsDelete ? all : all.filter { $0.title != "Select" }
+                return plainSentLine(id, over: shown) + shown
             },
             customReactConfig: { id in customReactInfo(for: id) },
             onCustomReact: { id, selection in handleCustomReact(id, selection) },

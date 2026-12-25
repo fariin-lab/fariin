@@ -444,6 +444,8 @@ struct NoticePlan {
     /// CAPSULE coordinates, stacked touching. Empty means the plain capsule, as before.
     var lineRows: [CGRect] = []
     var lineRadius: CGFloat = 0
+    /// Grey words on the page with no plate (a plain chat, 2026-12-25).
+    var bare = false
 }
 
 struct NoticeButtonPlan {
@@ -523,7 +525,7 @@ enum MessageRowLayout {
         // order — the same shape the SwiftUI row had, which is what keeps row ids stable.
         var header: NoticePlan?
         if let d = m.dateHeader {
-            var p = notice(d, width: width)
+            var p = notice(d, width: width, plain: m.plain)
             p.capsule.origin.y += y + 8                       // .padding(.vertical, 8)
             y += p.capsule.height + 16
             header = p
@@ -575,7 +577,7 @@ enum MessageRowLayout {
             p.plan.offsetVertically(by: y)
             body = .bubble(p.plan)
         case .notice(let n):
-            var p = notice(n, width: width)
+            var p = notice(n, width: width, plain: m.plain)
             p.capsule.origin.y += y + 6
             for i in p.buttons.indices { p.buttons[i].rect.origin.y += y + 6 }
             // The buttons hang under the pill, so the row is as tall as the lowest of them.
@@ -614,7 +616,7 @@ enum MessageRowLayout {
         case .notice: leading = nil
         }
         if selectionUI, let leading {
-            let cy = y + (contentHeight - checkboxSize) / 2
+            let cy = checkboxMidY(m, body, top: y, height: contentHeight) - checkboxSize / 2
             checkbox = CGRect(x: checkboxLeading - (leading ? selectionShift : 0), y: cy,
                               width: checkboxSize, height: checkboxSize)
         }
@@ -634,7 +636,7 @@ enum MessageRowLayout {
         let contentHeight = p.height - p.contentTop
         out.checkbox = nil
         if m.selecting || m.wasSelecting, let leading = p.leading {
-            let cy = p.contentTop + (contentHeight - checkboxSize) / 2
+            let cy = checkboxMidY(m, p.body, top: p.contentTop, height: contentHeight) - checkboxSize / 2
             out.checkbox = CGRect(x: checkboxLeading - (leading ? selectionShift : 0), y: cy,
                                   width: checkboxSize, height: checkboxSize)
         }
@@ -654,6 +656,25 @@ enum MessageRowLayout {
     }
 
     // ── A plain message (owner 2026-12-25, `MessageStyle`) ──
+
+    /// The link colour on my soft bubble; nil for every other message.
+    private static func softLink(_ b: BubbleRow) -> UIColor? {
+        guard b.soft, case .solid(let fill) = b.fill else { return nil }
+        return SoftTint.link(on: fill, dark: b.textHex == SoftTint.ink(dark: true))
+    }
+
+    /// Where the selection circle sits. A plain chat puts it level with what the row starts with (the
+    /// photo, the first line, the top of a picture), so it reads as that message's; bubbles keep it
+    /// in the middle of the row.
+    private static func checkboxMidY(_ m: MessageRowModel, _ body: RowBodyPlan, top: CGFloat, height: CGFloat) -> CGFloat {
+        guard m.plain, case .bubble(let row) = m.content, case .bubble(let b) = body else { return top + height / 2 }
+        if let a = b.avatar { return a.midY }
+        if let name = b.senderName { return name.midY }
+        if row.boxless, b.text.height > 0 {
+            return b.bubble.minY + b.text.minY + min(b.text.height, BubbleMetrics.bodyFont.lineHeight) / 2
+        }
+        return b.bubble.minY + min(b.bubble.height / 2, 17.5)
+    }
 
     /// The air a kind keeps between its bubble's edge and its content. A plain message has no
     /// visible edge, so its box is laid out as ever and then moved up and left by this much: the
@@ -683,7 +704,9 @@ enum MessageRowLayout {
     private static func plainMessage(_ b: BubbleRow, rowWidth: CGFloat, topSpacing: CGFloat) -> BubbleResult {
         let lane = b.sender.map { !$0.nameOnly } ?? false
         let x = lane ? PlainMetrics.textX : PlainMetrics.margin
-        let right = max(x + 1, rowWidth - PlainMetrics.margin)
+        // The whole column on a phone; on a wide screen (an iPad) a line of words stays readable.
+        let cap = rowWidth > 500 && !b.wide ? BubbleMetrics.maxBubbleWidth(in: rowWidth) : .greatestFiniteMagnitude
+        let right = max(x + 1, min(rowWidth - PlainMetrics.margin, x + cap))
         let w = right - x
         let head = b.sender?.showsName == true
         var y = topSpacing
@@ -776,7 +799,7 @@ enum MessageRowLayout {
         inner.sender = nil; inner.quote = nil
         inner.forwarded = false; inner.forwardFrom = nil
         if head || !b.meta.saysMore { inner.meta = .blank }
-        if head || b.forwarded || b.quote != nil { y += plainWords(b) ? PlainMetrics.nameToText : PlainMetrics.nameToBlock }
+        if head || b.forwarded || b.quote != nil { y += plainGap(b) }
         // Under a story card the box keeps its place: its own inset lines the words up with the picture.
         let inset = b.storyReply == nil ? plainInset(b) : .zero
         let originX = x - inset.width
@@ -826,12 +849,16 @@ enum MessageRowLayout {
     }
 
     /// Words (or a big emoji) sit close under the name; a picture, a file or a card needs more air.
-    private static func plainWords(_ b: BubbleRow) -> Bool {
-        guard b.storyReply == nil else { return false }
+    private static func plainGap(_ b: BubbleRow) -> CGFloat {
+        guard b.storyReply == nil else { return PlainMetrics.nameToBlock }
         switch b.body {
-        case .text(let t): return t.linkPreview?.articleSentence == nil || t.linkPreview?.quotedArticle == nil
-        case .jumbomoji, .tombstone: return true
-        default: return false
+        case .text(let t):
+            let box = t.linkPreview?.articleSentence != nil && t.linkPreview?.quotedArticle != nil
+            return box ? PlainMetrics.nameToBlock : PlainMetrics.nameToText
+        case .jumbomoji, .tombstone: return PlainMetrics.nameToText
+        case .file: return PlainMetrics.nameToFile
+        case .voice: return PlainMetrics.nameToFile - 3   // its button already stands taller than its row
+        default: return PlainMetrics.nameToBlock
         }
     }
 
@@ -923,8 +950,15 @@ enum MessageRowLayout {
         // two are the same number; in Stage Manager they are not.
         // A channel post is wider than a chat bubble but leaves a gap on the right (owner 2026-10-29,
         // second look: edge to edge read as a wall). Left-aligned, 44 pt short of the column.
-        // Plain words use the whole column (2026-12-25): with no bubble there is nothing to keep narrow.
-        let plainWide: Bool = { if b.boxless, case .text = b.body { return true } else { return false } }()
+        // Plain words and pictures use the whole column (2026-12-25): with no bubble there is nothing
+        // to keep narrow. A picture still stops at its own largest size (`photoBox`).
+        let plainWide: Bool = {
+            guard b.boxless else { return false }
+            switch b.body {
+            case .text, .media, .album: return true
+            default: return false
+            }
+        }()
         let maxBubble = b.wide ? max(1, columnW - 44)
             : plainWide ? columnW : min(BubbleMetrics.maxBubbleWidth(in: rowWidth), columnW)
         // ⛔ A PICTURE STYLE (owner 2026-11-07, `PictureStyles`): text bubbles only. The bubble rect
@@ -1043,7 +1077,7 @@ enum MessageRowLayout {
         case .text(let t):
             let built = BubbleText.build(t, meta: b.meta, isMe: b.isMe, textColor: textColor,
                                          accent: accent, textAvail: maxContent,
-                                         linkColor: b.textHex != nil ? textColor : nil,   // styled: links in its text colour
+                                         linkColor: softLink(b) ?? (b.textHex != nil ? textColor : nil),   // styled: links in its text colour
                                          liveEmoji: true)   // no rlottie here on main (`CustomEmojiText.inline`)
             bodyAttr = built.body
             links = built.links
@@ -2545,7 +2579,7 @@ enum MessageRowLayout {
         // ⛔ A CHANNEL ALBUM IS AS WIDE AS A CHANNEL POST (owner 2026-11-11: "post becomes small, add
         // size but don't add too much"). A chat album stays at 300; a channel's takes the post width
         // (`maxBubble` is already the column less the share button's lane).
-        let albumWidth = b.wide ? maxBubble : min(maxBubble, 300)
+        let albumWidth = b.wide ? maxBubble : min(maxBubble, b.boxless ? 350 : 300)
         // Never taller than a chat album could get (300 x 1.5), so the wider channel album does not
         // make a column of tall shots any taller.
         let albumHeightCap = min(albumWidth * 1.5, 450)
@@ -2892,7 +2926,7 @@ enum MessageRowLayout {
         if let cap = mu.caption {
             let built = BubbleText.build(cap, meta: b.meta, isMe: b.isMe, textColor: textColor,
                                          accent: accent, textAvail: contentW,
-                                         linkColor: b.soft ? textColor : nil)
+                                         linkColor: softLink(b))
             let size = BubbleText.size(built.body, width: contentW)
             let top = innerY + 6
             captionRect = CGRect(x: hPad, y: top, width: contentW, height: size.height)
@@ -4368,10 +4402,12 @@ enum MessageRowLayout {
         let avail = max(1, bubbleW - inset * 2)
         let built = BubbleText.build(caption, meta: meta, isMe: b.isMe, textColor: textColor,
                                      accent: accent, textAvail: avail,
-                                     linkColor: b.soft ? textColor : nil)
+                                     linkColor: softLink(b))
         let size = BubbleText.size(built.body, width: avail)
         let metaSize = BubbleText.lineSize(metaAttr)
-        let textTop = top + 8
+        // Plain: the caps start 8 under the picture, so the font's own headroom comes off (2026-12-25).
+        let f = BubbleMetrics.bodyFont
+        let textTop = top + (b.boxless ? max(0, 8 - (f.ascender - f.capHeight)) : 8)
         var bottom = textTop + size.height
         let metaRect: CGRect
         if built.metaOnOwnLine {
@@ -4413,7 +4449,7 @@ enum MessageRowLayout {
         if let caption, !caption.text.isEmpty {
             let built = BubbleText.build(caption, meta: meta, isMe: b.isMe, textColor: textColor,
                                          accent: accent, textAvail: avail,
-                                         linkColor: b.soft ? textColor : nil)
+                                         linkColor: softLink(b))
             let size = BubbleText.size(built.body, width: avail)
             textRect = CGRect(x: inset, y: y, width: avail, height: size.height)
             attr = built.body
@@ -4741,7 +4777,9 @@ enum MessageRowLayout {
         }.withRenderingMode(.alwaysTemplate)
     }
 
-    private static func notice(_ n: NoticeRow, width: CGFloat) -> NoticePlan {
+    private static func notice(_ n: NoticeRow, width: CGFloat, plain: Bool = false) -> NoticePlan {
+        // A plain chat has no plates: a date or a service line is quiet grey words (2026-12-25).
+        let ink: UIColor = plain ? .secondaryLabel : .label
         let attr: NSMutableAttributedString
         switch n.style {
         case .pill:
@@ -4757,7 +4795,7 @@ enum MessageRowLayout {
                 // glyph on the cap height, and the line box is the font's again.
                 let f = BubbleMetrics.noticeFont
                 let a = NSTextAttachment()
-                a.image = img.withTintColor(.label, renderingMode: .alwaysOriginal)
+                a.image = img.withTintColor(ink, renderingMode: .alwaysOriginal)
                 a.bounds = CGRect(x: 0, y: (f.capHeight - img.size.height) / 2,
                                   width: img.size.width, height: img.size.height)
                 let glyph = NSMutableAttributedString(attachment: a)
@@ -4765,7 +4803,7 @@ enum MessageRowLayout {
                 attr.append(glyph)
             }
             attr.append(NSAttributedString(string: n.text, attributes: [
-                .font: BubbleMetrics.noticeFont, .foregroundColor: UIColor.label]))
+                .font: BubbleMetrics.noticeFont, .foregroundColor: ink]))
             Self.boldName(n.boldName, in: attr, size: BubbleMetrics.noticeFont.pointSize)
         case .storyCard:
             let para = NSMutableParagraphStyle(); para.alignment = .center
@@ -4816,6 +4854,7 @@ enum MessageRowLayout {
                                   text: textRect,
                                   attr: drawn, style: .pill,
                                   onWallpaper: n.onWallpaper, wallpaperBlur: n.wallpaperBlur)
+            plan.bare = plain
             plan.buttons = noticeButtons(n.actions, under: rect, rowWidth: width)
             // ⛔ ONE BACKGROUND PER LINE — owner 2026-10-17, the reference app's service message: a
             // two-line notice drew one box around both lines, wide line and short line alike. Each

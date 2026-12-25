@@ -1753,7 +1753,7 @@ struct AppearanceSettingsView: View {
         List {
             Section {
                 VStack(spacing: 0) {
-                    preview
+                    if previewPlain { plainPreview.transition(.opacity) } else { preview.transition(.opacity) }
                     themeCards
                 }
                 .listRowInsets(EdgeInsets())
@@ -1764,7 +1764,9 @@ struct AppearanceSettingsView: View {
             // Message Style (owner 2026-12-25): read through the store, so a tap redraws this page
             // and every open chat at once.
             Section {
-                MessageStylePicker(selected: wallStore.messageStyle) { wallStore.setMessageStyle($0) }
+                MessageStylePicker(selected: wallStore.messageStyle) { s in
+                    withAnimation(.easeInOut(duration: 0.25)) { wallStore.setMessageStyle(s) }
+                }
                     .listRowInsets(EdgeInsets())
             } header: {
                 Text("Message Style")
@@ -1808,6 +1810,47 @@ struct AppearanceSettingsView: View {
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.colorScheme ?? nil)
+    }
+
+    /// What a chat with no wallpaper of its own looks like in the chosen style.
+    private var previewPlain: Bool {
+        switch wallStore.messageStyle {
+        case .plain: return true
+        case .bubbles: return false
+        case .auto: return defaultWallpaper == .none
+        }
+    }
+
+    /// The same three lines as `preview`, as a plain chat draws them (2026-12-25).
+    private var plainPreview: some View {
+        let hex = defaultColor?.colors.first ?? (dark ? 0x0A84FF : 0x007AFF)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Today").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+            HStack(alignment: .top, spacing: 10) {
+                Circle().fill(Color.orange.gradient).frame(width: 34, height: 34)
+                    .overlay { Text("A").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Amina").font(.system(size: 14, weight: .semibold)).foregroundStyle(.orange)
+                        Text("9:41").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Text("Here's a preview of the chat color.").font(.system(size: 14))
+                }
+            }
+            HStack {
+                Spacer(minLength: 36)
+                Text("The color is visible to only you.")
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 13).padding(.vertical, 8)
+                    .background(Color(hex: SoftTint.fill(hex, dark: dark)),
+                                in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(Color(hex: PlainMetrics.page(dark: dark)))
     }
 
     // Live preview drawn on the CURRENT all-chats wallpaper with the CURRENT bubble color.

@@ -627,12 +627,12 @@ final class RowNoticePillView: UIView {
             case .slice(let state): bubbleFill = .wallpaperSlice(state)
             case .material: bubbleFill = .material
             }
-            fill.apply(bubbleFill, path: path, bounds: CGRect(origin: .zero, size: size))
+            fill.apply(plan.bare ? .clear : bubbleFill, path: path, bounds: CGRect(origin: .zero, size: size))
             fill.alpha = 1
             rim.shape.path = path.cgPath
             rim.shape.lineWidth = plan.onWallpaper ? BubbleMetrics.rimWidth : 0.5
             rim.shape.lineDashPattern = nil     // cleared: this view is reused for both styles
-            rim.shape.strokeColor = plan.onWallpaper
+            rim.shape.strokeColor = plan.bare ? UIColor.clear.cgColor : plan.onWallpaper
                 ? BubblePalette.rim(dark).cgColor
                 : UIColor.white.withAlphaComponent(0.06).cgColor
         case .storyCard:
@@ -773,7 +773,7 @@ final class CallBubbleView: UIView {
         CATransaction.setDisableActions(true)
         rim.frame = CGRect(origin: .zero, size: size)
         rim.shape.path = path.cgPath
-        rim.shape.strokeColor = plan.rim ? BubblePalette.rim(dark).cgColor : UIColor.clear.cgColor
+        rim.shape.strokeColor = plan.rim ? BubblePalette.rim(dark, over: plan.fill).cgColor : UIColor.clear.cgColor
         CATransaction.commit()
         bringSubviewToFront(rim)
 
@@ -1591,7 +1591,7 @@ final class MessageRowView: UIView {
         rim.frame = local
         rim.shape.path = path.cgPath
         // The hairline rim is incoming-on-a-wallpaper only; an outgoing bubble never wears one.
-        rim.shape.strokeColor = b.rim ? BubblePalette.rim(dark).cgColor : UIColor.clear.cgColor
+        rim.shape.strokeColor = b.rim ? BubblePalette.rim(dark, over: b.fill).cgColor : UIColor.clear.cgColor
         // The jump-to flash uses the bubble's OWN shape and cluster corners, so it covers exactly
         // the bubble with no generic-rounded-rect overhang.
         highlight.frame = local
@@ -2223,7 +2223,16 @@ final class MessageRowView: UIView {
     /// and the span the run's photo may use here (bubble top to the planned photo's bottom).
     var runSlot: (uid: String, first: Bool, last: Bool, top: CGFloat, bottom: CGFloat)? {
         guard let s = runSender, let p = plan, case .bubble(let b) = p.body else { return nil }
+        // Plain (2026-12-25): the photo starts beside the name and may go down to the row's end.
+        if runsFromTop { return (s.uid, s.startsRun, s.endsRun, b.avatar?.minY ?? b.bubble.minY, p.height) }
         return (s.uid, s.startsRun, s.showsAvatar, b.bubble.minY, b.avatar?.maxY ?? b.bubble.maxY)
+    }
+
+    /// A plain message's photo heads its run and waits at the top of the screen while the run scrolls
+    /// under it; a bubble's closes the run and waits at the bottom.
+    var runsFromTop: Bool {
+        if case .bubble(let row)? = model?.content { return row.plain }
+        return false
     }
 
     /// The run's photo with its top at `minY` (this view's coordinates), or nil = this row does
@@ -2232,7 +2241,7 @@ final class MessageRowView: UIView {
         guard let s = runSender, let p = plan, case .bubble(let b) = p.body else { return }
         guard let y = minY else { avatarView?.isHidden = true; avatarLift = 0; return }
         let size = BubbleMetrics.avatarSize
-        let x = b.avatar?.minX ?? (b.bubble.minX - BubbleMetrics.avatarGap - size)
+        let x = b.avatar?.minX ?? (runsFromTop ? PlainMetrics.avatarX : b.bubble.minX - BubbleMetrics.avatarGap - size)
         let v = avatarView ?? {
             let v = RowAvatarView(); addSubview(v); avatarView = v; return v
         }()
@@ -2247,8 +2256,7 @@ final class MessageRowView: UIView {
 
     private func applySender(_ b: BubblePlan, model m: MessageRowModel) {
         // A name-only sender (a channel's quote post) has no photo (owner 2026-11-07).
-        // A plain message's photo heads its run and stays there (2026-12-25): nothing to pin.
-        if case .bubble(let row) = m.content, row.sender?.nameOnly != true, !row.plain { runSender = row.sender } else { runSender = nil }
+        if case .bubble(let row) = m.content, row.sender?.nameOnly != true { runSender = row.sender } else { runSender = nil }
         runPhotoKey = nil
         if let rect = b.avatar, case .bubble(let row) = m.content, let s = row.sender {
             let v = avatarView ?? {
@@ -3431,17 +3439,8 @@ final class MessageRowView: UIView {
         // box's shape is a grey rectangle. The reference app tints the art itself instead. Here the
         // art dims in its own outline (cut-out, pack art, the 22% video sticker corners, the
         // emoji's glyphs), on the same 0.4 / 0.8 / 0.4 timing as the bubble flash below.
-        // A plain message's words, picture or file flash in the shape of the box round them: there is
-        // room to spare on every side, and dimming a whole paragraph instead reads as a glitch.
-        var boxed = false
-        if case .bubble(let row)? = model?.content, row.boxless {
-            switch row.body {
-            case .jumbomoji: break
-            case .media(let mb): boxed = mb.kind != .sticker
-            default: boxed = true
-            }
-        }
-        if b.fill == .clear, !boxed {
+        // (A plain message never gets here: its row flashes a band, `MessageRowCell.flashBand`.)
+        if b.fill == .clear {
             if b.mediaPlan != nil {
                 if let art = mediaView?.stickerView { pulseBareJump(art) }
             } else {
@@ -3453,7 +3452,7 @@ final class MessageRowView: UIView {
         let dimmer = CAShapeLayer()
         dimmer.path = path
         dimmer.frame = highlight.bounds
-        dimmer.fillColor = (bubbleDark ? UIColor.white : UIColor.black).withAlphaComponent(boxed ? 0.12 : 0.25).cgColor
+        dimmer.fillColor = (bubbleDark ? UIColor.white : UIColor.black).withAlphaComponent(0.25).cgColor
         dimmer.opacity = 0
         highlight.layer.addSublayer(dimmer)
 
@@ -3515,6 +3514,24 @@ final class MessageRowView: UIView {
         case .notice: return noticeView ?? bubbleBox
         case .call: return callView ?? bubbleBox
         default: return bubbleBox
+        }
+    }
+
+    /// Where a plain row's band starts: a little over the name (or the reply line above it), or just
+    /// over the message when the row has no name. Nil = no band here (a notice, a chat with bubbles).
+    var bandTop: CGFloat? {
+        guard let m = model, m.plain, let p = plan else { return nil }
+        switch p.body {
+        case .notice: return nil
+        case .call(let c): return max(p.contentTop, c.bubble.minY - 4)
+        case .bubble(let b):
+            if let top = b.plainReply?.frame.minY ?? b.senderName?.minY {
+                return max(p.contentTop, top - PlainMetrics.bandOverName)
+            }
+            let boxless: Bool = { if case .bubble(let row) = m.content { return row.boxless } else { return false } }()
+            // The words' own box starts 10 over them, invisibly.
+            let y = boxless && b.text.height > 0 ? b.bubble.minY + b.text.minY - PlainMetrics.bandOverName : b.bubble.minY - 1
+            return max(p.contentTop, y)
         }
     }
 
