@@ -52,8 +52,7 @@ final class NewsQuoteCardTests: XCTestCase {
     }
 
     func testNoWordsIsHeaderOnly() {
-        let p = NewsQuoteParts.cardPlan(quote(text: "  
- "), width: 320)
+        let p = NewsQuoteParts.cardPlan(quote(text: "  \n "), width: 320)
         XCTAssertNil(p.body)
         XCTAssertNil(p.bodyAttr)
         XCTAssertEqual(p.size.height, 44)
