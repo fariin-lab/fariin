@@ -36,10 +36,30 @@ final class ChatHistoryPreloader {
                                                object: nil, queue: .main) { _ in
             Task { @MainActor in ChatHistoryPreloader.shared.scheduleRerun(after: 0.5) }
         }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard UIApplication.shared.applicationState != .active else { return }
+                self?.pause()
+            }
+        }
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if Self.conservingPower { self.pause() }
+                    else { self.scheduleRerun(after: 0.5) }
+                }
+            }
+        }
     }
 
-    /// Their number, and it is not arbitrary: three is enough to cover the chat you are about to open
-    /// and the two behind it, and small enough that a busy morning cannot turn into a fetch storm.
+    private static var conservingPower: Bool {
+        let p = ProcessInfo.processInfo
+        return p.isLowPowerModeEnabled || p.thermalState == .serious || p.thermalState == .critical
+    }
+    private var diskPending = Set<String>()
+    private var warmTasks: [String: Task<Void, Never>] = [:]
     private static let maxConcurrent = 3
     /// A warm-up that never reports in is dropped rather than held. A listener that cannot reach the
     /// server would otherwise sit in the slot forever and block the chats behind it.
@@ -51,7 +71,7 @@ final class ChatHistoryPreloader {
     /// behind?". The top of the list only, about the twelve the chat list prewarms.
     private static let diskLookups = 12
     /// Only the top of the list is about to be opened (shared rule with Android).
-    private static let topOfList = 20
+    nonisolated static let topOfList = 20
     /// A change must stand this long before its chat is fetched (shared rule with Android). Speed
     /// item 10 (2026-12-02): 0.3 s, was 1.5 s, so a chat that just changed is warm sooner; a burst
     /// of messages still costs one read of the window while a warm-up is running (`warming`).
@@ -91,7 +111,7 @@ final class ChatHistoryPreloader {
     /// test and the same 2 s of clock slack as `ThreadView.rowsBehindChat`. nil = nothing in memory.
     static func cacheIsBehind(_ conv: Conversation, me: String) -> Bool? {
         guard let rows = ThreadMessageCache.shared.memoryMessages(for: conv.id),
-              let newest = rows.map(\.createdAt).max() else { return nil }
+              let newest = rows.lazy.map(\.createdAt).max() else { return nil }
         return conv.displayUpdatedAt(me) > newest.timeIntervalSince1970 * 1000 + 2000
     }
 
@@ -106,11 +126,12 @@ final class ChatHistoryPreloader {
     /// the time: one filter over the first page.
     func refresh(_ conversations: [Conversation], me: String) {
         guard !me.isEmpty else { return }
-        lastList = conversations
+        if !lastMe.isEmpty, lastMe != me { stopAll() }
+        lastList = conversations.count <= Self.topOfList ? conversations : Array(conversations.prefix(Self.topOfList))
         lastMe = me
         // Foreground only: a list snapshot in the background (or the seconds before suspension) is
         // not a reader about to tap. The return to the foreground brings a fresh snapshot.
-        guard UIApplication.shared.applicationState == .active else { return }
+        guard UIApplication.shared.applicationState == .active, !Self.conservingPower else { return }
         let now = Date()
         // ⛔ THE SHARED RULES (iOS and Android, coordinator 2026-11-07): 1:1 chats and groups only,
         // and only the top 20 of the list. A channel can take a post a minute, and warming every
@@ -189,12 +210,18 @@ final class ChatHistoryPreloader {
                 // Nothing in memory. Its disk copy is read first (off the main thread) and the chat
                 // is asked about again when it lands. A chat with no copy at all is behind by
                 // definition and is warmed.
+                if diskPending.contains(conv.id) { continue }
                 if !diskAsked.contains(conv.id) {
                     guard lookups < Self.diskLookups else { continue }
                     lookups += 1
-                    diskAsked.insert(conv.id)
-                    ThreadMessageCache.shared.loadAsync(conv.id) { _ in
-                        Task { @MainActor in ChatHistoryPreloader.shared.scheduleRerun(after: 0.2) }
+                    diskPending.insert(conv.id)
+                    ThreadMessageCache.shared.loadAsync(conv.id, speculative: true) { [weak self] rows in
+                        Task { @MainActor in
+                            guard let self, self.lastMe == me else { return }
+                            self.diskPending.remove(conv.id)
+                            if rows == nil { self.diskAsked.insert(conv.id) }
+                            if UIApplication.shared.applicationState == .active { self.scheduleRerun(after: 0.2) }
+                        }
                     }
                 } else {
                     guard warming.count < Self.maxConcurrent else { continue }
@@ -220,7 +247,7 @@ final class ChatHistoryPreloader {
         guard stamp > (warmedAt[conv.id] ?? 0) else { return }
         if Self.cacheIsBehind(conv, me: me) == false { warmedAt[conv.id] = stamp; return }
         // One slot over the usual three, for the chat under the finger.
-        guard warming.count <= Self.maxConcurrent else { return }
+        guard UIApplication.shared.applicationState == .active, warming.count < Self.maxConcurrent else { return }
         DiagLog.add("GOPEN# warm cid=\(conv.id.suffix(5)) why=\(reason)")
         warm(conv, me: me)
     }
@@ -233,16 +260,25 @@ final class ChatHistoryPreloader {
     }
 
     /// Every conversation is gone (sign-out, account wipe). Drop the listeners with them.
-    func stopAll() {
+    private func pause() {
+        rerun?.cancel()
+        rerun = nil
+        rerunAt = nil
+        warmTasks.values.forEach { $0.cancel() }
+        warmTasks.removeAll()
         warming.values.forEach { $0.stop() }
         warming.removeAll()
+    }
+
+    func stopAll() {
+        pause()
+        diskPending.removeAll()
         warmedAt.removeAll()
         failedAt.removeAll()
         diskAsked.removeAll()
         changedAt.removeAll()
         lastList = []
         lastMe = ""
-        rerun?.cancel(); rerun = nil; rerunAt = nil
     }
 
     /// One pending re-run at a time; the sooner one wins (the re-run schedules whatever is left).
@@ -269,7 +305,7 @@ final class ChatHistoryPreloader {
         warming[cid] = repo
         repo.start()
 
-        Task { @MainActor in
+        warmTasks[cid] = Task { @MainActor in
             let deadline = Date().addingTimeInterval(Self.giveUpAfter)
             // ⛔ WAIT FOR THE SERVER'S WINDOW, NOT `didInitialLoad` (owner 2026-11-07, the root of
             // the late message). A chat with rows in memory is seeded in `ThreadRepository.init`,
@@ -283,10 +319,12 @@ final class ChatHistoryPreloader {
             @MainActor func current() -> Bool {
                 repo.serverWindowSettled || Self.cacheIsBehind(conv, me: me) == false
             }
-            while !current(), Date() < deadline, AppRouter.shared.activeChatId != cid {
+            while !Task.isCancelled, !current(), Date() < deadline, AppRouter.shared.activeChatId != cid {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             // Opened meanwhile: the chat's own repository owns the cache from here.
+            guard !Task.isCancelled, warming[cid] === repo else { return }
+            warmTasks[cid] = nil
             if current() {
                 warmedAt[cid] = stamp
                 failedAt[cid] = nil

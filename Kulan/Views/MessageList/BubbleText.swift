@@ -299,7 +299,8 @@ enum BubbleText {
         return base.withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
-    static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false) -> NSAttributedString {
+    static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false,
+                     plainHeader: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
         // A signed channel post: the admin's name first (Sign Posts), at most 24 characters.
         if let who = m.signature, !who.isEmpty {
@@ -326,7 +327,7 @@ enum BubbleText {
         //    as an icon and not as a tiny glyph;
         //  · the 4 pt gap is clear space INSIDE the attachment image. `.kern` on an attachment
         //    character was not applied on the phone (icon and digits touched), so never rely on it.
-        if let v = m.views, let eye = UIImage(named: "ic_views_stats") {
+        if !plainHeader, let v = m.views, let eye = UIImage(named: "ic_views_stats") {
             let font = BubbleMetrics.metaFont
             // Owner 2026-12-03 late ("looks small, add size but not too much"): 1.35 -> 1.6.
             let ink = (font.capHeight * 1.6).rounded(.up)
@@ -381,6 +382,21 @@ enum BubbleText {
         // just LEFT of the time, with room reserved for it by hand in three places, and it drifted
         // out of place. It is part of the footer text now, so it is measured with it everywhere the
         // footer is (inline, own line, photo capsule, reaction row) and cannot land anywhere else.
+        if plainHeader, let count = m.views {
+            let font = BubbleMetrics.metaFont
+            let config = UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+            if let eye = UIImage(systemName: "eye.fill", withConfiguration: config) {
+                let icon = NSTextAttachment()
+                icon.image = eye.withTintColor(color, renderingMode: .alwaysOriginal)
+                icon.bounds = CGRect(x: 0, y: (font.capHeight - eye.size.height) / 2,
+                                     width: eye.size.width, height: eye.size.height)
+                if s.length > 0 { s.addAttribute(.kern, value: 8, range: NSRange(location: s.length - 1, length: 1)) }
+                let image = NSMutableAttributedString(attachment: icon)
+                image.addAttributes([viewsEyeKey: true, .kern: 2], range: NSRange(location: 0, length: 1))
+                s.append(image)
+            }
+            s.append(NSAttributedString(string: compactViews(count), attributes: [.font: font, .foregroundColor: color]))
+        }
         if m.expiresAt != nil,
            let t = UIImage(systemName: "timer",
                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)) {

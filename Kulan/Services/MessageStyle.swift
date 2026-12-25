@@ -28,7 +28,7 @@ enum MessageStyle: String, CaseIterable, Identifiable {
     /// The line under the picker.
     var note: String {
         switch self {
-        case .auto: return "Chats with a wallpaper use bubbles. Chats without one are plain."
+        case .auto: return "Bubbles with wallpaper, Plain without."
         case .plain: return "Messages from others have no bubble. Wallpapers are hidden while Plain is on."
         case .bubbles: return "Every message sits in its own bubble."
         }
@@ -44,13 +44,17 @@ enum PlainMetrics {
     /// Both sides of a message with no photo lane (a channel post), and the right side of every one.
     static let margin: CGFloat = 16
     static let nameToMeta: CGFloat = 6
-    static let nameToText: CGFloat = 1
+    static var nameToText: CGFloat { 1 + BubbleMetrics.hairline }
     static let nameToBlock: CGFloat = 10
     /// A file's or a voice note's round button crowds the name sooner than a picture's edge does.
     static let nameToFile: CGFloat = 15
     /// Above the first message of a run, between two short texts of a run, and beside a block.
-    static let runGap: CGFloat = 16
-    static let lineGap: CGFloat = 3
+    static let sideButtonsWidth: CGFloat = 45
+    static let capsuleHeight: CGFloat = 42
+    static let capsuleSpacing: CGFloat = 6
+    // Two normal edges (2pt and one pixel each), plus 3pt above and 1pt below.
+    static var runGap: CGFloat { 8 + 2 * BubbleMetrics.hairline }
+    static var lineGap: CGFloat { 3 - BubbleMetrics.hairline }
     static let blockGap: CGFloat = 8
     /// Messages of one person further apart than this start a new run, with a new name and time.
     static let runInterval: TimeInterval = 600

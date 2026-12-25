@@ -30,7 +30,7 @@ final class RowPlanStore {
     private var useClock = 0
     private let capacity: Int
 
-    init(capacity: Int = 1000) { self.capacity = capacity }
+    init(capacity: Int = 1000) { self.capacity = max(0, capacity) }
 
     /// ⛔ ONE STORE PER CHAT, KEPT BETWEEN OPENS — owner, 2026-09-28: "opening a chat takes too
     /// long… the reference app opens almost immediately". Each list controller made its own store,
@@ -42,12 +42,26 @@ final class RowPlanStore {
     /// and width are equal to the one asked for; anything that changed is laid out again.
     /// Twelve chats, least recently opened dropped first, the same bound as `RenderedHeightStore`.
     static func forChat(_ cid: String) -> RowPlanStore { ChatStores.shared.store(cid) }
+    static func removeAllChats() { ChatStores.shared.clear() }
 
     private final class ChatStores {
         static let shared = ChatStores()
         private var byCid: [String: RowPlanStore] = [:]
         private var order: [String] = []
         private let maxChats = 12
+
+        private init() {
+            NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                    object: nil, queue: .main) { [weak self] _ in
+                self?.clear()
+            }
+        }
+
+        func clear() {
+            for store in byCid.values { store.invalidateAll() }
+            byCid.removeAll()
+            order.removeAll()
+        }
 
         func store(_ cid: String) -> RowPlanStore {
             order.removeAll { $0 == cid }
@@ -68,11 +82,8 @@ final class RowPlanStore {
                 entries[model.id]?.lastUse = useClock
                 return hit.plan
             }
-            // ⛔ SELECTION IS NOT PART OF WHAT A PLAN IS VALID FOR (perf audit L1). Entering or leaving
-            // Select changed every loaded row's model, so every row missed here and was laid out
-            // again (TextKit, on main) at the moment the slide should start: hundreds of rows, three
-            // times. Selection never moves the layout, only the checkbox and the slide, so a model
-            // equal but for its selection decorations takes the stored plan re-dressed.
+            // The selected ids, flash and neighbour bands are decoration. Only
+            // incoming Plain rows need fresh geometry when the selection lane changes.
             if Self.layoutKey(hit.model) == Self.layoutKey(model) {
                 let plan = MessageRowLayout.reselected(hit.plan, for: model)
                 useClock += 1
@@ -90,7 +101,12 @@ final class RowPlanStore {
     /// flags, the tick and the highlight. What is left decides the plan.
     private static func layoutKey(_ m: MessageRowModel) -> MessageRowModel {
         var k = m
-        k.selecting = false
+        // Plain uses the space beside the checkbox when selection closes.
+        switch m.content {
+        case .bubble(let b) where b.plain: break
+        case .call(let c) where c.plain && !c.mine: break
+        default: k.selecting = false
+        }
         k.wasSelecting = false
         k.selected = false
         k.bandJoinsAbove = false
@@ -117,7 +133,11 @@ final class RowPlanStore {
     private func evictLeastRecentlyUsed() {
         let excess = entries.count - capacity + capacity / 10
         guard excess > 0 else { return }
-        let victims = entries.sorted { $0.value.lastUse < $1.value.lastUse }.prefix(excess).map(\.key)
+        // Sorting Entry copies the model and entire row plan for each comparison.
+        // Each use has a unique stamp, so only the stamps need sorting.
+        let stamps = entries.values.map(\.lastUse).sorted()
+        let cutoff = stamps[excess - 1]
+        let victims = entries.compactMap { $0.value.lastUse <= cutoff ? $0.key : nil }
         for id in victims { entries.removeValue(forKey: id) }
     }
 

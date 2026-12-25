@@ -4210,7 +4210,7 @@ struct ThreadView: View {
                 // bubbles fused at the corners. It runs for ten minutes, a picture or a file stays in
                 // it, and a reply starts its own, because the reply line sits above the name. Mine
                 // keep their bubbles, so they keep the bubbles' rules.
-                let bare = plain && items[i].authorId != me
+                let bare = plain && (channel || items[i].authorId != me)
                 let newReply = bare && items[i].replyTo.map { !$0.isStatus } == true
                 let runs = when[i].timeIntervalSince(when[i - 1]) <= (bare ? PlainMetrics.runInterval : Self.clusterGap)
                 let apart = newReply || (mediaSplit && !bare)
@@ -4230,12 +4230,19 @@ struct ThreadView: View {
             let showDate = i == 0 || !sameDay[i]
             let first = !joins[i]                       // index 0: joins is false
             let last = i == n - 1 || !joins[i + 1]
-            if plain, !showDate, first || items[i].authorId != me {
+            if plain, !showDate, channel || items[i].authorId != me {
+                // Adjacent blocks each provide half the gap. Text carries its own
+                // descender space. Every channel post, including my own, starts fresh.
+                let gap: CGFloat
+                if first {
+                    gap = PlainMetrics.runGap
+                } else {
+                    let before = isBlock[i - 1] ? PlainMetrics.blockGap / 2 : PlainMetrics.lineGap
+                    let after = isBlock[i] ? PlainMetrics.blockGap / 2 : 0
+                    gap = before + after
+                }
                 out.append(RowGeometry(
-                    showDate: false, first: first, last: last,
-                    gap: first ? PlainMetrics.runGap
-                        : isBlock[i] || isBlock[i - 1] ? PlainMetrics.blockGap : PlainMetrics.lineGap,
-                    dateLabel: nil))
+                    showDate: false, first: first, last: last, gap: gap, dateLabel: nil))
                 continue
             }
             out.append(RowGeometry(

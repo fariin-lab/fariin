@@ -25,6 +25,15 @@ final class MusicPlayButton: UIView {
     private let ring = CAShapeLayer()
     var onTap: () -> Void = {}
 
+    var usesGlass = false {
+        didSet {
+            guard usesGlass != oldValue else { return }
+            PlainGlass.set(usesGlass ? .selected : nil, on: self)
+            puck.backgroundColor = usesGlass ? .clear : UIColor.black.withAlphaComponent(0.3)
+            PlainGlass.set(usesGlass ? .media : nil, on: puck)
+            refresh()
+        }
+    }
     var square = false { didSet { setNeedsLayout() } }
     var tint: UIColor = .label { didSet { refresh() } }
     var hasCover = false { didSet { refresh() } }
@@ -143,7 +152,8 @@ final class MusicPlayButton: UIView {
         cover.isHidden = !hasCover
         applyShade(animated: false)
         let resolved = tint.resolvedColor(with: traitCollection)
-        let ink: UIColor = hasCover ? .white : (soft ? resolved : Self.contrasting(with: resolved))
+        let ink: UIColor = hasCover ? .white : (usesGlass ? .systemBackground
+            : (soft ? resolved : Self.contrasting(with: resolved)))
         glyph.image = UIImage(systemName: symbol,
                               withConfiguration: UIImage.SymbolConfiguration(pointSize: glyphSize, weight: .semibold))?
             .withRenderingMode(.alwaysTemplate)
@@ -210,7 +220,7 @@ final class MusicPlayButton: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        guard !hasCover, let ctx = UIGraphicsGetCurrentContext() else { return }
+        guard !hasCover, !usesGlass, let ctx = UIGraphicsGetCurrentContext() else { return }
         let path = square
             ? UIBezierPath(roundedRect: bounds, cornerRadius: 8)
             : UIBezierPath(ovalIn: bounds)
@@ -420,7 +430,7 @@ final class MusicBubbleView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ f: BubbleBody.FileBody, plan: MusicPlan, tint: UIColor, cid: String) {
+    func configure(_ f: BubbleBody.FileBody, plan: MusicPlan, tint: UIColor, cid: String, glass: Bool = false) {
         guard let mu = f.music else { return }
         let sameMessage = music?.messageId == mu.messageId
         // The chevron opened or folded THIS playlist (not a recycle, not a first draw): the rows
@@ -444,6 +454,7 @@ final class MusicBubbleView: UIView {
         if !sameMessage { stopWatching() }
 
         button.frame = plan.button
+        button.usesGlass = glass
         button.square = mu.isPlaylist
         button.soft = mu.isPlaylist
         button.glyphSize = mu.isPlaylist ? 18 : 17
@@ -466,7 +477,8 @@ final class MusicBubbleView: UIView {
             // turned half round. Bounds and centre, never `frame`, under a transform.
             chevron.bounds = CGRect(origin: .zero, size: r.size)
             chevron.center = CGPoint(x: r.width / 2, y: r.height / 2)
-            chevronDisc.backgroundColor = tint.withAlphaComponent(0.14)
+            chevronDisc.backgroundColor = glass ? .clear : tint.withAlphaComponent(0.14)
+            PlainGlass.set(glass ? .neutral : nil, on: chevronDisc)
             chevron.image = UIImage(systemName: "chevron.down",
                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?
                 .withRenderingMode(.alwaysTemplate)
@@ -487,6 +499,7 @@ final class MusicBubbleView: UIView {
             r.isHidden = i >= plan.rows.count
             guard i < plan.rows.count else { continue }
             r.frame = plan.rows[i].offsetBy(dx: 0, dy: -clipTop)
+            r.button.usesGlass = glass
             r.button.tint = tint
             r.line.playedColor = tint
             r.line.restColor = tint.withAlphaComponent(0.2)

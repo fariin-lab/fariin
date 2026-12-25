@@ -86,7 +86,7 @@ final class VoiceBubbleView: UIView {
     /// `onMaterial` says the bubble behind this note is the system blur rather than a flat colour.
     /// The disc uses it to decide whether it can be a blur too — see `VoicePlayDiscControl.usesBlur`.
     func configure(_ v: BubbleBody.VoiceBody, plan: VoicePlan, tint: UIColor,
-                   onMaterial: Bool, cid: String) {
+                   onMaterial: Bool, cid: String, glass: Bool = false) {
         // A recycled cell showing another note starts from that note's own state, with no motion.
         // The SAME note reconfigured on screen (its upload just finished) may animate its flips.
         let sameNote = body?.messageId == v.messageId
@@ -97,7 +97,8 @@ final class VoiceBubbleView: UIView {
 
         self.plan = plan
         disc.frame = plan.disc
-        disc.usesBlur = onMaterial
+        disc.usesGlass = glass
+        disc.usesBlur = onMaterial || glass
         disc.discTint = tint
         // The wave's frame is `paint`'s, not this method's: it depends on whether the speed pill is
         // on screen, which is playback state and changes without a reconfigure.

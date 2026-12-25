@@ -90,7 +90,8 @@ final class LocationBubbleView: UIView {
         }
     }
 
-    func configure(_ l: BubbleBody.LocationBody, plan: LocationPlan, tint: UIColor, dark: Bool) {
+    func configure(_ l: BubbleBody.LocationBody, plan: LocationPlan, tint: UIColor, dark: Bool, glass: Bool = false, flat: Bool = false) {
+        map.layer.cornerRadius = flat ? BubbleMetrics.bigCorner : 0
         map.frame = plan.map
         label.frame = plan.label
         label.attributedText = plan.labelAttr
@@ -113,7 +114,8 @@ final class LocationBubbleView: UIView {
             button.isHidden = false; buttonLabel.isHidden = false
             button.frame = r
             button.layer.cornerRadius = r.height / 2
-            button.backgroundColor = tint.withAlphaComponent(0.1)
+            button.backgroundColor = glass ? .clear : tint.withAlphaComponent(0.1)
+            PlainGlass.set(glass ? .neutral : nil, on: button)
             buttonLabel.frame = r
             buttonLabel.attributedText = attr
         } else {
@@ -169,6 +171,7 @@ final class LinkPreviewBubbleView: UIView {
     private let albumBox = UIView()
     private let albumTiles = (0..<4).map { _ in RowImageView(frame: .zero) }
     /// A quoted video post's play glyph over its poster, and its length (2026-11-21).
+    private var usesGlass = false
     private let videoPlay = UIImageView()
     private let videoPill = UIView()
     private let videoLength = UILabel()
@@ -293,7 +296,7 @@ final class LinkPreviewBubbleView: UIView {
         let side = min(44, (min(rect.width, rect.height) * 0.42).rounded())
         videoPlay.isHidden = false
         videoPlay.frame = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
-        videoPlay.image = MediaPlayGlyph.image(side: side)
+        MediaPlayGlyph.set(videoPlay, glass: usesGlass)
         videoPlay.layer.shadowPath = UIBezierPath(ovalIn: videoPlay.bounds.insetBy(dx: side * 0.04, dy: side * 0.04)).cgPath
         backing.bringSubviewToFront(videoPlay)
         if let length, !length.isEmpty, rect.width >= 60 {
@@ -304,6 +307,7 @@ final class LinkPreviewBubbleView: UIView {
             videoPill.isHidden = false
             videoLength.isHidden = false
             videoPill.frame = pill
+            MediaPlayGlyph.stylePill(videoPill, glass: usesGlass)
             videoPill.layer.cornerRadius = pill.height / 2
             videoLength.frame = pill
             videoLength.attributedText = attr
@@ -403,7 +407,8 @@ final class LinkPreviewBubbleView: UIView {
     }
 
     func configure(_ p: BubbleBody.LinkPreview, plan: LinkPreviewPlan, tint: UIColor, cid: String,
-                   rowId: String = "") {
+                   rowId: String = "", glass: Bool = false) {
+        usesGlass = glass
         var key = ""
         if case .story = p.shape, plan.hero != nil, !rowId.isEmpty {
             key = MediaOpenRects.key(.storyRow, Self.storySourceId(rowId))
@@ -433,7 +438,8 @@ final class LinkPreviewBubbleView: UIView {
             joinButton.layer.cornerRadius = rect.height / 2   // a capsule, the way the system's own buttons round now (owner, 2026-10-07)
             // The contact card's button recipe: the bubble's own text colour, faint, so it reads on
             // the blue bubble, a chat colour and the incoming grey alike.
-            joinButton.backgroundColor = tint.withAlphaComponent(0.12)
+            joinButton.backgroundColor = glass ? .clear : tint.withAlphaComponent(0.12)
+            PlainGlass.set(glass ? .neutral : nil, on: joinButton)
             joinLabel.frame = labelRect
             joinLabel.attributedText = attr
         } else {
@@ -1689,6 +1695,7 @@ final class PollOptionRow: UIView {
 
 /// A shared contact: the avatar row, then a full-width "message" button.
 final class ContactBubbleView: UIView {
+    private let accentLine = UIView()
     private let avatar = RowAvatarView()
     private let name = UILabel()
     private let chevron = UIImageView()
@@ -1699,6 +1706,7 @@ final class ContactBubbleView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
+        addSubview(accentLine)
         addSubview(avatar)
         name.lineBreakMode = .byTruncatingTail
         addSubview(name)
@@ -1713,7 +1721,14 @@ final class ContactBubbleView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ c: BubbleBody.ContactBody, plan: ContactPlan, tint: UIColor) {
+    func configure(_ c: BubbleBody.ContactBody, plan: ContactPlan, tint: UIColor, flat: Bool = false) {
+        layer.cornerRadius = flat ? 10 : 0
+        clipsToBounds = flat
+        backgroundColor = flat ? BubblePalette.accent.withAlphaComponent(0.08) : .clear
+        accentLine.isHidden = !flat
+        accentLine.backgroundColor = BubblePalette.accent
+        accentLine.frame = CGRect(x: 0, y: 0, width: 3, height: bounds.height)
+        accentLine.autoresizingMask = [.flexibleHeight]
         avatar.frame = plan.avatar
         avatar.configure(name: c.name, photoUrl: c.photo)
         name.frame = plan.name
@@ -1728,11 +1743,12 @@ final class ContactBubbleView: UIView {
             button.frame = rect
             // Tinted from the bubble's own text colour, so it reads on a blue bubble, a custom chat
             // colour and the incoming grey without anyone picking three values.
-            button.backgroundColor = tint.withAlphaComponent(0.12)
+            button.backgroundColor = flat ? .clear : tint.withAlphaComponent(0.12)
             buttonLabel.frame = labelRect
             buttonLabel.attributedText = attr
-            divider.frame = CGRect(x: rect.minX, y: rect.minY - 5, width: rect.width,
-                                   height: BubbleMetrics.hairline)
+            let inset: CGFloat = flat ? 10 : 0
+            divider.frame = CGRect(x: rect.minX + inset, y: rect.minY - (flat ? 0 : 5),
+                                   width: max(0, rect.width - 2 * inset), height: BubbleMetrics.hairline)
             divider.backgroundColor = tint.withAlphaComponent(0.15)
         } else {
             button.isHidden = true; buttonLabel.isHidden = true; divider.isHidden = true

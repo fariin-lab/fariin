@@ -5,6 +5,7 @@ import UIKit
 /// chevron. Laid out by `MessageRowLayout.decorations` (`BubblePlan.quoteBar`); the cell routes the
 /// tap (`hitsQuoteBar`), so this view takes no touches itself.
 final class QuoteBarView: UIView {
+    private var plain = false
     private let divider = UIView()
     private let faces = PollFaceStack()
     /// Face size, and the gap after the faces or icon. `MessageRowLayout` sizes the bubble with these.
@@ -38,7 +39,11 @@ final class QuoteBarView: UIView {
         return v
     }()
 
-    func set(_ attr: NSAttributedString, faces urls: [String], icon showIcon: Bool = false, people: Bool = false) {
+    func set(_ attr: NSAttributedString, faces urls: [String], icon showIcon: Bool = false, people: Bool = false, plain: Bool = false) {
+        self.plain = plain
+        divider.isHidden = plain
+        chevron.tintColor = plain ? .label : .tertiaryLabel
+        PlainGlass.set(plain ? .neutral : nil, on: self)
         label.attributedText = attr
         if icon.superview == nil { addSubview(icon) }
         icon.isHidden = !showIcon
@@ -52,19 +57,19 @@ final class QuoteBarView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let pad = BubbleMetrics.hPad
+        let pad: CGFloat = plain ? 14 : BubbleMetrics.hPad
         divider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: BubbleMetrics.hairline)
-        var x = pad
+        var x: CGFloat = plain ? (icon.isHidden ? 6 : 12) : pad
         if !icon.isHidden {
             icon.frame = CGRect(x: x, y: (bounds.height - 24) / 2, width: 24, height: 24)
-            x += 24 + Self.gap
+            x += 24 + (plain ? 8 : Self.gap)
         } else if !faces.isHidden, faces.frame.width > 0 {
             faces.frame.origin = CGPoint(x: x, y: (bounds.height - faces.frame.height) / 2)
             x += faces.frame.width + Self.gap
         }
         let size = label.sizeThatFits(CGSize(width: bounds.width, height: bounds.height))
         label.frame = CGRect(x: x, y: (bounds.height - size.height) / 2,
-                             width: max(0, min(size.width, bounds.width - x - pad - 16)), height: size.height)
+                             width: max(0, min(size.width, bounds.width - x - pad - (plain ? 24 : 16))), height: size.height)
         chevron.frame = CGRect(x: bounds.width - pad - 12, y: (bounds.height - 16) / 2, width: 12, height: 16)
     }
 }

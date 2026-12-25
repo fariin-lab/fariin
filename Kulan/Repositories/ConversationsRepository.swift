@@ -819,13 +819,10 @@ final class ConversationsRepository {
         // Hopped rather than called straight: this snapshot handler is not statically main-isolated,
         // and the preloader builds ThreadRepository objects, which belong to the main actor. Same
         // shape as the voice prefetch a few lines up.
-        // 2026-09-24 feature-audit: only the chats near the top. The window arrives newest first, so
-        // its first page is the top of the list; a chat that was only PAGED IN (a search, a filter,
-        // the archive) is not about to be opened and no longer queues a warm-up. It rejoins the
-        // first page the moment anything happens in it. A pinned chat counts as near the top.
+        // The preloader only considers this prefix. Scanning the archive for
+        // pinned chats and appending them after the first 300 never reached it.
         let warmMe = Auth.auth().currentUser?.uid ?? ""
-        let warmList = Array(convs.prefix(Self.pageSize))
-            + convs.dropFirst(Self.pageSize).filter { $0.isPinned(warmMe) }
+        let warmList = Array(convs.prefix(ChatHistoryPreloader.topOfList))
         Task { @MainActor in ChatHistoryPreloader.shared.refresh(warmList, me: warmMe) }
         guard convs != conversations else { hasLoaded = true; return }   // no-op snapshot → no re-render
         Task { @MainActor in InboxSync.shared.kick() }   // owner 2026-11-12: unopened private chats file too (phase 2)

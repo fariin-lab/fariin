@@ -491,7 +491,7 @@ enum ChatWallpapers {
 
     /// The wallpaper this chat DRAWS: the chosen one, or none while its messages are plain.
     func wallpaper(for cid: String) -> ChatWallpaper {
-        messageStyle == .plain ? .none : chosenWallpaper(for: cid)
+        messageStyle == .plain && !OfficialChannel.isOfficial(cid) ? .none : chosenWallpaper(for: cid)
     }
 
     /// The wallpaper picked for this chat, drawn or not. The picker and the chat colour's Auto read

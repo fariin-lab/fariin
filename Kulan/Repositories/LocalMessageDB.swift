@@ -220,31 +220,35 @@ final class LocalMessageDB {
         queue.async {
             guard let db = self.handle(uid) else { return }
             let now = Self.ms(ServerClock.now)   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
-            // D5 (owner 2026-11-12): the chats losing a message get their list row worked out again.
-            let touched = self.cids(db, "SELECT DISTINCT cid FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?", now)
-            guard !touched.isEmpty else { return }
-            // Their opened files go too (bug hunt J-31): a timer that ended in a closed chat left the
-            // decrypted photo, voice note or document in the caches with nothing pointing at it.
+            // Collect affected chats during the indexed file-cleanup read. A missing
+            // or undecodable body still contributes its chat to summary repair.
+            var touched = Set<String>()
             var gone: [(cid: String, m: Message)] = []
             var sel: OpaquePointer?
-            if sqlite3_prepare_v2(db, "SELECT cid, body FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?",
-                                  -1, &sel, nil) == SQLITE_OK {
-                sqlite3_bind_int64(sel, 1, now)
-                while sqlite3_step(sel) == SQLITE_ROW {
-                    guard let c = sqlite3_column_text(sel, 0), let b = sqlite3_column_text(sel, 1) else { continue }
-                    let body = String(cString: b)
-                    guard body != "{}", let data = body.data(using: .utf8),
-                          let m = try? Self.decoder.decode(Message.self, from: data) else { continue }
-                    gone.append((String(cString: c), m))
-                }
+            guard sqlite3_prepare_v2(db, "SELECT cid, body FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                                     -1, &sel, nil) == SQLITE_OK else { return }
+            sqlite3_bind_int64(sel, 1, now)
+            var step = sqlite3_step(sel)
+            while step == SQLITE_ROW {
+                defer { step = sqlite3_step(sel) }
+                guard let c = sqlite3_column_text(sel, 0) else { continue }
+                let cid = String(cString: c)
+                touched.insert(cid)
+                guard let b = sqlite3_column_text(sel, 1) else { continue }
+                let body = String(cString: b)
+                guard body != "{}", let data = body.data(using: .utf8),
+                      let m = try? Self.decoder.decode(Message.self, from: data) else { continue }
+                gone.append((cid, m))
             }
             sqlite3_finalize(sel)
+            guard step == SQLITE_DONE, !touched.isEmpty else { return }
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, "DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?",
                                      -1, &stmt, nil) == SQLITE_OK else { return }
             sqlite3_bind_int64(stmt, 1, now)
-            sqlite3_step(stmt)
+            let deleted = sqlite3_step(stmt)
             sqlite3_finalize(stmt)
+            guard deleted == SQLITE_DONE else { return }
             // L-4: open file keys of rows that are gone go too.
             sqlite3_exec(db, "DELETE FROM file_keys WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.cid = file_keys.cid AND m.id = file_keys.id)", nil, nil, nil)
             for cid in touched { self.refreshSummary(db, cid: cid, uid: uid) }
@@ -263,8 +267,9 @@ final class LocalMessageDB {
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, "DELETE FROM messages WHERE cid = ?", -1, &stmt, nil) == SQLITE_OK else { return }
             Self.bind(stmt, 1, cid)
-            sqlite3_step(stmt)
+            let deleted = sqlite3_step(stmt)
             sqlite3_finalize(stmt)
+            guard deleted == SQLITE_DONE else { return }
             // L-4: the chat's open file keys go with its rows.
             var keys: OpaquePointer?
             if sqlite3_prepare_v2(db, "DELETE FROM file_keys WHERE cid = ?", -1, &keys, nil) == SQLITE_OK {
@@ -362,15 +367,32 @@ final class LocalMessageDB {
     }
 
     /// Every `meta` row whose key starts with `prefix`, key -> value, in one read. Main thread.
+    static func metaUpperBound(_ prefix: String) -> String? {
+        var bytes = Array(prefix.utf8)
+        guard !bytes.contains(0), let last = bytes.popLast(), last < 127 else { return nil }
+        bytes.append(last + 1)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     func meta(uid: String, prefix: String, done: @escaping ([String: String]) -> Void) {
         queue.async {
             var out: [String: String] = [:]
             if let db = self.handle(uid) {
                 var stmt: OpaquePointer?
-                if sqlite3_prepare_v2(db, "SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?",
-                                      -1, &stmt, nil) == SQLITE_OK {
-                    sqlite3_bind_int64(stmt, 1, Int64(prefix.unicodeScalars.count))
-                    Self.bind(stmt, 2, prefix)
+                // The primary key uses binary ordering. Range scans cover pull.*
+                // and restore.checked* literally, including any special SQL characters.
+                let upper = Self.metaUpperBound(prefix)
+                let sql = upper == nil
+                    ? "SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?"
+                    : "SELECT key, value FROM meta WHERE key >= ? AND key < ?"
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    if let upper {
+                        Self.bind(stmt, 1, prefix)
+                        Self.bind(stmt, 2, upper)
+                    } else {
+                        sqlite3_bind_int64(stmt, 1, Int64(prefix.unicodeScalars.count))
+                        Self.bind(stmt, 2, prefix)
+                    }
                     while sqlite3_step(stmt) == SQLITE_ROW {
                         guard let k = sqlite3_column_text(stmt, 0), let v = sqlite3_column_text(stmt, 1) else { continue }
                         out[String(cString: k)] = String(cString: v)

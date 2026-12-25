@@ -206,7 +206,7 @@ final class MediaBubbleView: UIView {
     /// The channel chip's frame in this view, when one is shown (a hidden-text quote's media).
     var quoteChipFrame: CGRect? { quoteChip.flatMap { $0.isHidden ? nil : $0.frame } }
 
-    func configure(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
+    func configure(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String, glass: Bool = false) {
         // A reused row lets go of the key its cover (or its revealed picture) was registered under
         // (see the cover below).
         let sameMessage = flightKey == m.flightKey
@@ -336,7 +336,7 @@ final class MediaBubbleView: UIView {
         if let badge = plan.playBadge {
             playBadge.isHidden = false
             playBadge.frame = badge
-            playBadge.image = MediaPlayGlyph.image(side: badge.height)
+            MediaPlayGlyph.set(playBadge, glass: glass)
             // The glyph is a filled circle: its shadow is given that circle, not worked out from
             // the image's alpha offscreen on every scroll frame (perf audit 2026-11-11 L9).
             playBadge.layer.shadowPath = UIBezierPath(ovalIn: playBadge.bounds.insetBy(dx: badge.width * 0.04, dy: badge.height * 0.04)).cgPath
@@ -349,6 +349,7 @@ final class MediaBubbleView: UIView {
             durationPill.isHidden = false
             durationLabel.isHidden = false
             durationPill.frame = d
+            MediaPlayGlyph.stylePill(durationPill, glass: glass)
             durationPill.layer.cornerRadius = d.height / 2
             durationLabel.frame = d
             durationLabel.attributedText = NSAttributedString(string: text, attributes: [
@@ -384,6 +385,7 @@ final class MediaBubbleView: UIView {
             v.isHidden = false
             v.frame = r
             v.clientId = m.clientId
+            v.setGlass(glass)
             v.sendFailed = m.sendFailed
             v.showsCancel = m.cancellable
             v.start()
@@ -398,7 +400,7 @@ final class MediaBubbleView: UIView {
             // aside while the badge is up (2026-11-29 check).
             download.onBadgeShown = { [weak self] shown in self?.scratchCover?.setPillBlocked(shown) }
         }
-        configureDownload(m, plan: plan, cid: cid)
+        configureDownload(m, plan: plan, cid: cid, glass: glass)
         scratchCover?.setPillBlocked(download.isBadgeVisible)
 
         if let chip = m.quoteChip {
@@ -462,7 +464,7 @@ final class MediaBubbleView: UIView {
         self.durationLabel.isHidden = hide
     })
 
-    private func configureDownload(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
+    private func configureDownload(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String, glass: Bool) {
         // My own send in flight wears the upload ring; nothing to download there. A quoted post's
         // media (2026-11-21, `quoteChip`) loads as the quote card's picture does, never held.
         let receiving = plan.uploadRing == nil && m.localData == nil && m.quoteChip == nil
@@ -486,7 +488,7 @@ final class MediaBubbleView: UIView {
         }
         // The photo view's own small spinner would sit under the ring; the ring replaces it.
         if target != nil { picture.showsLoadingIndicator = false }
-        download.configure(target, frame: plan.media)
+        download.configure(target, frame: plan.media, glass: glass)
     }
 
     private func unwatchDownload() { download.reset() }
@@ -555,7 +557,7 @@ final class MediaDownloadOverlay {
     var isBadgeVisible: Bool { badge.map { !$0.isHidden } ?? false }
 
     /// nil, or a file that is already on the phone: nothing is drawn and taps open as before.
-    func configure(_ t: Target?, frame: CGRect) {
+    func configure(_ t: Target?, frame: CGRect, glass: Bool = false) {
         reset()
         badgeShown = false
         if hiding, let badge { cancelHide(badge) }
@@ -571,6 +573,7 @@ final class MediaDownloadOverlay {
             badge = v
             return v
         }()
+        v.setGlass(glass)
         v.alpha = alpha
         v.isHidden = false
         v.frame = frame
@@ -831,6 +834,13 @@ final class MediaDownloadOverlay {
 /// cloud (gone for good). A size pill in the top-leading corner names the cost: "15 MB" while
 /// waiting, "1.2 / 15 MB" while downloading, the way both references label a pending file.
 final class MediaDownloadBadge: UIView {
+    func setGlass(_ enabled: Bool) {
+        for host in [disc, pill] {
+            host.backgroundColor = enabled ? .clear : UIColor.black.withAlphaComponent(0.45)
+            PlainGlass.set(enabled ? .media : nil, on: host)
+        }
+    }
+
     private let disc = UIView()
     private let icon = UIImageView()
     private let track = CAShapeLayer()
@@ -1129,7 +1139,7 @@ final class AlbumBubbleView: UIView {
     /// The channel chip's frame in this view, when one is shown (a hidden-text quote's album).
     var quoteChipFrame: CGRect? { quoteChip.flatMap { $0.isHidden ? nil : $0.frame } }
 
-    func configure(_ a: BubbleBody.AlbumBody, plan: AlbumPlan, cid: String) {
+    func configure(_ a: BubbleBody.AlbumBody, plan: AlbumPlan, cid: String, glass: Bool = false) {
         flightKeys = a.tiles.map(\.flightKey)
         while tiles.count < plan.tiles.count {
             let v = AlbumTileView()
@@ -1148,7 +1158,7 @@ final class AlbumBubbleView: UIView {
                                                                       base64: a.inlineThumbBase64)
                                                ?? a.blurhash.flatMap { BlurHash.decode($0) }) : nil,
                         cid: cid, cancellable: a.cancellable, sendFailed: a.sendFailed,
-                        quoted: a.quoteChip != nil)
+                        quoted: a.quoteChip != nil, glass: glass)
         }
 
         if let capsule = plan.metaCapsule {
@@ -1233,7 +1243,7 @@ final class AlbumTileView: UIView {
     /// do, never held behind a tap and with no download badge.
     func configure(_ model: BubbleBody.AlbumBody.Tile?, tile: AlbumPlan.Tile,
                    placeholder: UIImage?, cid: String, cancellable: Bool, sendFailed: Bool,
-                   quoted: Bool = false) {
+                   quoted: Bool = false, glass: Bool = false) {
         let local = CGRect(origin: .zero, size: tile.rect.size)
         picture.frame = local
         if let data = model?.localData, picture.showLocalBytes(data) {
@@ -1252,7 +1262,7 @@ final class AlbumTileView: UIView {
         if let b = tile.playBadge {
             playBadge.isHidden = false
             playBadge.frame = b.offsetBy(dx: -tile.rect.minX, dy: -tile.rect.minY)
-            playBadge.image = MediaPlayGlyph.image(side: b.height)
+            MediaPlayGlyph.set(playBadge, glass: glass)
         } else {
             playBadge.isHidden = true
         }
@@ -1261,6 +1271,7 @@ final class AlbumTileView: UIView {
             let r = d.offsetBy(dx: -tile.rect.minX, dy: -tile.rect.minY)
             durationPill.isHidden = false; durationLabel.isHidden = false
             durationPill.frame = r
+            MediaPlayGlyph.stylePill(durationPill, glass: glass)
             durationPill.layer.cornerRadius = r.height / 2
             durationLabel.frame = r
             durationLabel.attributedText = attr
@@ -1291,7 +1302,7 @@ final class AlbumTileView: UIView {
             }
         }
         if target != nil { picture.showsLoadingIndicator = false }
-        download.configure(target, frame: local)
+        download.configure(target, frame: local, glass: glass)
 
         if let r = tile.ring {
             let v = ring ?? {
@@ -1300,6 +1311,7 @@ final class AlbumTileView: UIView {
             v.isHidden = false
             v.frame = r.offsetBy(dx: -tile.rect.minX, dy: -tile.rect.minY)
             v.clientId = model?.uploadKey
+            v.setGlass(glass)
             v.sendFailed = sendFailed
             v.showsCancel = cancellable
             // The X drops THIS item and the album ships without it — so the tile has to say so.
@@ -1324,6 +1336,7 @@ final class AlbumTileView: UIView {
 // ── A document ──
 
 final class FileBubbleView: UIView {
+    private let filePlate = UIView()
     private let preview = RowImageView(frame: .zero)
     private let glyph = UIImageView()
     private let nameLabel = UILabel()
@@ -1339,6 +1352,7 @@ final class FileBubbleView: UIView {
         preview.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
         preview.backgroundColor = .white
         addSubview(preview)
+        addSubview(filePlate)
         glyph.contentMode = .center
         addSubview(glyph)
         nameLabel.lineBreakMode = .byTruncatingTail
@@ -1348,7 +1362,10 @@ final class FileBubbleView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ f: BubbleBody.FileBody, plan: FilePlan, tint: UIColor, cid: String) {
+    func configure(_ f: BubbleBody.FileBody, plan: FilePlan, tint: UIColor, cid: String, plain: Bool = false) {
+        preview.layer.cornerRadius = plain ? 12 : 7
+        filePlate.frame = plan.slot
+        PlainGlass.set(plain && !plan.slotIsPreview ? .selected : nil, on: filePlate)
         if plan.slotIsPreview {
             preview.isHidden = false
             glyph.isHidden = true
@@ -1356,7 +1373,7 @@ final class FileBubbleView: UIView {
             if let data = f.localPreview, preview.showLocalBytes(data) {
                 // The optimistic local preview, decoded once and reused (chat #82).
             } else {
-                preview.configure(url: f.previewUrl, enc: f.previewEnc, cid: cid, cornerRadius: 7)
+                preview.configure(url: f.previewUrl, enc: f.previewEnc, cid: cid, cornerRadius: plain ? 12 : 7)
             }
         } else {
             preview.isHidden = true
@@ -1365,7 +1382,8 @@ final class FileBubbleView: UIView {
             glyph.frame = plan.slot
             glyph.image = UIImage(systemName: "doc.fill",
                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 26))
-            glyph.tintColor = tint
+            glyph.tintColor = plain ? .systemBackground : tint
+            glyph.isHidden = plain && plan.spinner != nil
         }
 
         nameLabel.frame = plan.name
@@ -1379,7 +1397,7 @@ final class FileBubbleView: UIView {
             }()
             v.isHidden = false
             v.frame = rect
-            v.color = plan.slotIsPreview ? .white : tint
+            v.color = plan.slotIsPreview ? .white : (plain ? .systemBackground : tint)
             v.startAnimating()
         } else {
             spinner?.stopAnimating()
@@ -1410,6 +1428,11 @@ final class FileBubbleView: UIView {
 /// two phases are still the reference's: the stroke opens from nothing to a half circle over the
 /// first second while turning, then that half circle spins at one turn a second.
 final class UploadRingView: UIView {
+    func setGlass(_ enabled: Bool) {
+        disc.backgroundColor = enabled ? .clear : UIColor.black.withAlphaComponent(0.35)
+        PlainGlass.set(enabled ? .media : nil, on: disc)
+    }
+
     private let disc = UIView()
     private let arc = CAShapeLayer()
     private let cross = UIImageView()
@@ -1642,6 +1665,31 @@ final class UploadRingView: UIView {
 /// solid white triangle. It was `play.circle.fill` tinted white, so the triangle was a hole showing
 /// the video through it and the whole button read as a washed-out white disc on bright frames.
 enum MediaPlayGlyph {
+    @MainActor static func stylePill(_ host: UIView, glass: Bool) {
+        host.backgroundColor = glass ? .clear : UIColor.black.withAlphaComponent(0.5)
+        PlainGlass.set(glass ? .media : nil, on: host)
+    }
+
+    /// Keep the plate and glyph in the same host the download overlay hides and fades.
+    @MainActor static func set(_ host: UIImageView, glass: Bool) {
+        PlainGlass.set(glass ? .media : nil, on: host)
+        let side = host.bounds.height
+        let existing = host.subviews.first { $0 is UIImageView } as? UIImageView
+        guard glass else {
+            existing?.removeFromSuperview()
+            host.image = image(side: side)
+            return
+        }
+        host.image = nil
+        let icon = existing ?? UIImageView()
+        if existing == nil { host.addSubview(icon) }
+        icon.frame = host.bounds.offsetBy(dx: side * 0.025, dy: 0)
+        icon.contentMode = .center
+        icon.tintColor = .white
+        icon.image = UIImage(systemName: "play.fill", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: side * 0.40, weight: .semibold))
+    }
+
     static func image(side: CGFloat) -> UIImage? {
         let cfg = UIImage.SymbolConfiguration(pointSize: side)
             .applying(UIImage.SymbolConfiguration(paletteColors: [.white, UIColor.black.withAlphaComponent(0.45)]))

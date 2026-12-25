@@ -234,6 +234,8 @@ enum SessionWipe {
         MessageSearch.kept = nil   // 2026-11-17: the global search's kept index (decrypted text)
         GroupDirectory.PreviewDisk.wipe()   // 2026-11-17: kept public group pages (member/requested are mine)
         QuotesCache.shared.wipe()   // 2026-11-15: the Quotes sheet's kept first pages
+        ChatHistoryPreloader.shared.stopAll()
+        RowPlanStore.removeAllChats()
         ThreadMessageCache.shared.removeAll()   // decrypted messages
         ChannelHistoryStore.shared.removeAll()   // 2026-11-09: channel stores (decrypted posts), memory + disk
         NewsSession.wipeAll()   // 2026-12-02 News: the Added window, thumbnails, every account's News folder

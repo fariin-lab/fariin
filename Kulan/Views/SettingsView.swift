@@ -1637,6 +1637,8 @@ struct ActivityView: UIViewControllerRepresentable {
 // (AppearancePages.swift). Theme cards and the doors apply to ALL chats.
 /// Auto / Plain / Bubbles, each a small picture of a chat drawn that way (owner 2026-12-25).
 struct MessageStylePicker: View {
+    @Namespace private var styleSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let selected: MessageStyle
     let choose: (MessageStyle) -> Void
 
@@ -1659,11 +1661,17 @@ struct MessageStylePicker: View {
                             .minimumScaleFactor(0.7)
                             .foregroundStyle(on ? Color.onFariinAction : Color.primary)
                             .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background(on ? Color.fariinAction : .clear, in: Capsule())
+                            .background {
+                                if on {
+                                    Capsule().fill(Color.fariinAction)
+                                        .matchedGeometryEffect(id: "style", in: styleSelection)
+                                }
+                            }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: selected)
                 .accessibilityLabel(style.label)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
@@ -1728,6 +1736,12 @@ struct MessageStylePicker: View {
 }
 
 struct AppearanceSettingsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceStyleMotion
+
+    private var styleTransition: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeInOut(duration: 0.4)),
+                    removal: .opacity.animation(.easeOut(duration: 0.15)))
+    }
     @AppStorage("appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @AppStorage(BubbleStyles.key) private var bubbleStyleId = ""   // the row's label follows a Save
     @Environment(\.colorScheme) private var scheme
@@ -1753,7 +1767,14 @@ struct AppearanceSettingsView: View {
         List {
             Section {
                 VStack(spacing: 0) {
-                    if previewPlain { plainPreview.transition(.opacity) } else { preview.transition(.opacity) }
+                    ZStack {
+                        if previewPlain {
+                            plainPreview.transition(reduceStyleMotion ? .identity : styleTransition)
+                        } else {
+                            preview.transition(reduceStyleMotion ? .identity : styleTransition)
+                        }
+                    }
+                    .animation(reduceStyleMotion ? nil : .easeInOut(duration: 0.4), value: previewPlain)
                     themeCards
                 }
                 .listRowInsets(EdgeInsets())
@@ -1765,7 +1786,10 @@ struct AppearanceSettingsView: View {
             // and every open chat at once.
             Section {
                 MessageStylePicker(selected: wallStore.messageStyle) { s in
-                    withAnimation(.easeInOut(duration: 0.25)) { wallStore.setMessageStyle(s) }
+                    guard s != wallStore.messageStyle else { return }
+                    withAnimation(reduceStyleMotion ? nil : .easeInOut(duration: 0.4)) {
+                        wallStore.setMessageStyle(s)
+                    }
                 }
                     .listRowInsets(EdgeInsets())
             } header: {

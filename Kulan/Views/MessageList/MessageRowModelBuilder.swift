@@ -257,7 +257,8 @@ enum MessageRowModelBuilder {
     private static func liesOnPage(_ body: BubbleBody) -> Bool {
         switch body {
         case .text, .jumbomoji, .tombstone, .media, .album, .file, .voice: return true
-        case .location, .contact, .poll, .pill, .article: return false
+        case .contact, .location: return true
+        case .poll, .pill, .article: return false
         }
     }
 
@@ -1715,6 +1716,19 @@ enum MessageRowModelBuilder {
             if incomingMissed { return "phone.arrow.down.left" }
             return mine ? "phone.arrow.up.right" : "phone.arrow.down.left"
         }()
+        // A received Plain call moves its time to the sender line. Retain the
+        // full detail for VoiceOver, live call state and the standard layout.
+        let headed = ctx.plain && !mine
+        let cardDetail: String? = {
+            guard headed else { return nil }
+            if silenced { return "Focus mode" }
+            if ringing { return "Ringing" }
+            if ongoing { return "Ongoing" }
+            if !missed, outcome != GroupCallOutcome.notJoined, let d = m.callDuration, d > 1 {
+                return durationLabel(d)
+            }
+            return ""
+        }()
         return CallRow(
             mine: mine, status: status, detail: detail, symbol: symbol,
             missedIncoming: incomingMissed, live: ringing || ongoing, video: video,
@@ -1727,6 +1741,8 @@ enum MessageRowModelBuilder {
             // And in a plain one-to-one chat, where the photo lane is there for every message.
             callerName: (ctx.isGroup || ctx.plain) && !mine ? ctx.nameFor(m.callerUid ?? m.authorId) : nil,
             callerPhoto: (ctx.isGroup || ctx.plain) && !mine ? ctx.avatarFor(m.callerUid ?? m.authorId) : nil,
+            callerKey: headed ? (m.callerUid ?? m.authorId) : "",
+            headerTime: headed ? time : nil, cardDetail: cardDetail,
             plain: ctx.plain)
     }
 

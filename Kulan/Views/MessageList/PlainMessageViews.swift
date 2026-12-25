@@ -116,3 +116,33 @@ final class ChevronTrailView: UIView {
         marks.forEach { $0.strokeColor = c }
     }
 }
+
+/// A backdrop only. The existing row or control owns touches and accessibility.
+/// Reconfigure on every bind, including a visible cell switching back to Bubbles.
+final class PlainGlass: UIVisualEffectView {
+    enum Style: Equatable { case neutral, selected, media }
+    private var current: Style?
+
+    static func set(_ style: Style?, on host: UIView) {
+        let existing = host.subviews.first { $0 is PlainGlass } as? PlainGlass
+        guard let style else { existing?.removeFromSuperview(); return }
+        let view = existing ?? PlainGlass(effect: nil)
+        if existing == nil {
+            view.isUserInteractionEnabled = false
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.cornerConfiguration = .capsule()
+            host.insertSubview(view, at: 0)
+        }
+        view.frame = host.bounds
+        guard view.current != style else { return }
+        view.current = style
+        let glass = UIGlassEffect(style: .regular)
+        switch style {
+        case .media: glass.tintColor = UIColor.black.withAlphaComponent(0.30)
+        case .selected: glass.tintColor = BubblePalette.accent.withAlphaComponent(0.85)
+        case .neutral: break
+        }
+        view.overrideUserInterfaceStyle = style == .media ? .dark : .unspecified
+        view.effect = glass
+    }
+}

@@ -848,10 +848,18 @@ final class ThreadRepository {
         let ordered = pinnedMessageIds.compactMap { pinnedPreviews[$0] }
         ThreadMessageCache.shared.store(pinCacheKey, ordered)
     }
+    // A live snapshot, including an empty list of pins, outranks a late disk read.
+    @ObservationIgnored private var receivedPinSnapshot = false
+
     private func seedPinsFromCache() {
-        guard let cached = ThreadMessageCache.shared.messages(for: pinCacheKey), !cached.isEmpty else { return }
-        pinnedMessageIds = cached.map(\.id)
-        for m in cached where !m.deleted { pinnedPreviews[m.id] = m }
+        guard !warmOnly else { return }
+        let generation = chStartGen
+        ThreadMessageCache.shared.loadAsync(pinCacheKey) { [weak self] cached in
+            guard let self, self.chStartGen == generation, !self.receivedPinSnapshot,
+                  self.pinnedMessageIds.isEmpty, let cached, !cached.isEmpty else { return }
+            self.pinnedMessageIds = cached.map(\.id)
+            for m in cached where !m.deleted { self.pinnedPreviews[m.id] = m }
+        }
     }
 
     /// Unpin on screen NOW (owner 2026-10-13: "unpin is not working"). The shared write follows;
@@ -905,17 +913,8 @@ final class ThreadRepository {
         // messages before the push: it pushes, loads on a background queue, and shows the list when
         // the load lands. A miss now does the same; the reveal veil already holds the list hidden
         // until it has something to show, and the live listener still reconciles after.
-        // ⛔ A CHANNEL'S CACHED POSTS ARE ON THE FIRST FRAME, ALWAYS (owner video 2026-11-30: a
-        // followed channel opened from the list drew its header at once and no posts for 4.5 s).
-        // This used to seed only from a store already in memory AND synced, and read the file off
-        // the main thread otherwise, so a channel not opened since launch (or a store not synced
-        // yet) opened empty and waited. Now, in order, all on this frame:
-        //   1. the store in memory, synced or not, when it has rows;
-        //   2. the warm cache's newest rows (`rebuild` writes them for channels too, audit C9);
-        //   3. the store's file, read here: bounded, the disk keeps at most 300 posts (`diskKeep`).
-        // The store stays the truth: `startChannelSync` mirrors it over whatever was seeded, and the
-        // network delta lands after. The reference app does the same: cached posts first, never a
-        // hold on the network.
+        // Keep both memory paths synchronous. A cold channel joins the same disk
+        // read as startChannelSync, without blocking the navigation transition.
         let chUid = (!warmOnly && !cid.contains("_")) ? Auth.auth().currentUser?.uid : nil
         var chSeedBox: ChannelHistoryBox<Message>?
         var chWarm: [Message]?
@@ -925,12 +924,14 @@ final class ThreadRepository {
                 chSeedBox = box
             } else if let cached = ThreadMessageCache.shared.memoryMessages(for: cid), !cached.isEmpty {
                 chWarm = cached
-            } else if !store.isReading(uid: chUid, cid: cid), store.hasFile(uid: chUid, cid: cid) {
-                // A read of this file already queued (a list prewarm) is NOT waited for here:
-                // `openSync` would block the main thread behind every queued read. That read lands
-                // through `startChannelSync`'s `open`, which joins it.
-                let box = store.openSync(uid: chUid, cid: cid)
-                if box.history.isSynced || !box.history.posts.isEmpty { chSeedBox = box }
+            } else if channelSyncEligible {
+                let gen = chStartGen
+                store.open(uid: chUid, cid: cid) { [weak self] box in
+                    guard let self, self.chStartGen == gen, self.channelSyncEligible,
+                          !self.didInitialLoad, self.messages.isEmpty, self.chBox == nil,
+                          box.history.isSynced || !box.history.posts.isEmpty else { return }
+                    self.seedFromChannel(box)
+                }
             }
         }
         if let box = chSeedBox {
@@ -959,8 +960,9 @@ final class ThreadRepository {
             // nobody shows is not worth the read).
             let dbPage = LocalSeedRace()
             if !warmOnly { readLocalDBPage(into: dbPage) }
-            ThreadMessageCache.shared.loadAsync(cid) { [weak self] cold in
-                guard let self else { return }
+            let readGeneration = chStartGen
+            ThreadMessageCache.shared.loadAsync(cid, speculative: warmOnly) { [weak self] cold in
+                guard let self, self.chStartGen == readGeneration else { return }
                 // ⛔ No warm copy: the phone's own database (owner 2026-11-12, phase 1: a chat opens
                 // from the phone first). Same seed, same rule: the live listener stays the truth.
                 // Never for a channel, which opens from its own store above.
@@ -2032,6 +2034,7 @@ final class ThreadRepository {
                 // Clear Chat, from this phone or another of mine (a watermark: never moves back).
                 let newChatCleared = max(self.myChatClearedAtMillis,
                                          ((d?["clearedAt"] as? [String: Any])?[uid] as? NSNumber)?.doubleValue ?? 0)
+                self.receivedPinSnapshot = true
                 let pinsChanged = newPinned != self.pinnedMessageIds
                 let needsRebuild = newBlocked   != self.iBlocked               ||
                                    newBlockedAt != self.myBlockedAtMillis      ||

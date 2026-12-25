@@ -12,6 +12,8 @@ struct SkeletonFill: View {
     /// A light see-through tint instead of the opaque grey (channel posts over a wallpaper, owner
     /// 2026-11-29: the solid grey cards read as heavy slabs covering the screen).
     var soft = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -25,7 +27,7 @@ struct SkeletonFill: View {
             : (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.55))
         // A timeline drives the sweep, never repeatForever (iOS 26 deadlock, build 959; audit H3).
         base.overlay(
-            TimelineView(.animation) { ctx in
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || scenePhase != .active)) { ctx in
                 let phase = -1 + 2 * ctx.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 1.25) / 1.25
                 GeometryReader { geo in
@@ -176,6 +178,8 @@ struct MessagePlaceholderRow: View {
 /// `slice`: draw ONE row, the `index`-th of `count`, with the band placed as if it ran down all
 /// of them, so separate table cells (the Messages placeholder) share one sweep.
 struct SearchShimmer: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     enum Kind { case peer, message }
     var kind: Kind = .peer
     var slice: (index: Int, count: Int)? = nil
@@ -205,7 +209,7 @@ struct SearchShimmer: View {
                 // drawn here under every slice but the last.
                 rows(count, separators: slice.map { $0.index < $0.count - 1 } ?? true)
                 // A timeline drives the sweep, never repeatForever (iOS 26 deadlock, build 959).
-                TimelineView(.animation) { ctx in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || scenePhase != .active)) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate
                         .truncatingRemainder(dividingBy: Self.period) / Self.period
                     let y = -Self.bandHeight + Self.easeOut(t) * (span + 2 * Self.bandHeight) - top
@@ -342,31 +346,44 @@ struct ThreadSkeleton: View {
 
     private func plainRows(photo: Bool) -> some View {
         GeometryReader { g in
-            let count = Int(g.size.height / 86) + 1
-            VStack(alignment: .leading, spacing: 18) {
-                Spacer(minLength: 0)
+            let count = photo ? Int(g.size.height / 75) + 1 : postCount(g.size.height)
+            let column = max(1, g.size.width - (photo ? 51 : 16) - 16)
+            VStack(alignment: .leading, spacing: photo ? 18 : 8) {
                 ForEach(0..<count, id: \.self) { i in
-                    let w = min(rows[i % rows.count].w * 1.35, g.size.width - 80)
-                    HStack(alignment: .top, spacing: 10) {
-                        if photo { SkeletonBlock(width: 34, height: 34, radius: 17) }
-                        VStack(alignment: .leading, spacing: 11) {
-                            SkeletonBlock(width: max(56, w * 0.35), height: 10, radius: 5)
-                            SkeletonBlock(width: w, height: 11, radius: 5.5)
-                            SkeletonBlock(width: w * 0.55, height: 11, radius: 5.5)
+                    let template = post(i, of: count)
+                    let width = photo ? rows[i % rows.count].w : min(column, 380) * template.w
+                    let height: CGFloat = photo ? 57 : template.h
+                    HStack(alignment: .top, spacing: 9) {
+                        if photo {
+                            SkeletonBlock(width: 34, height: 34, radius: 17).padding(.top, 1)
                         }
-                        .padding(.top, 4)
+                        plainBars(column: column, width: width, height: height)
                     }
                 }
             }
-            .padding(.leading, photo ? 7 : 16)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, photo ? 8 : 16)
             .padding(.bottom, 12)
             .frame(width: g.size.width, height: g.size.height, alignment: .bottomLeading)
             .clipped()
         }
     }
 
-    /// Bottom-anchored like the bubbles: soft cards from the foot up to the top, faded in; clipped,
-    /// so a partial card at the top is fine.
+    private func plainBars(column: CGFloat, width: CGFloat, height: CGFloat) -> some View {
+        let lines = max(2, Int((height - 28) / 22))
+        let line = min(column, floor(width * 1.35))
+        let name = min(column, max(56, floor(width * 0.35)))
+        return VStack(alignment: .leading, spacing: 0) {
+            SkeletonBlock(width: name, height: 10, radius: 5).padding(.top, 4)
+            ForEach(0..<lines, id: \.self) { i in
+                let scale: CGFloat = i == lines - 1 ? 0.55 : (i.isMultiple(of: 2) ? 1 : 0.9)
+                SkeletonBlock(width: max(1, floor(line * scale)), height: 11, radius: 5.5)
+                    .padding(.top, i == 0 ? 10 : 11)
+            }
+        }
+        .frame(width: column, height: height, alignment: .topLeading)
+    }
+
     private var channelPosts: some View {
         GeometryReader { g in
             let full = min(max(g.size.width - 28 - 44, 0), 380)
@@ -471,11 +488,13 @@ final class SkeletonShimmerView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if on, window != nil { startSweep() }
+        if on, window != nil { startSweep() } else { band.removeAnimation(forKey: Self.sweepKey) }
     }
 
     private func startSweep(restart: Bool = false) {
-        guard bounds.width > 0 else { return }
+        guard window != nil, bounds.width > 0 else { return }
+        band.isHidden = UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
+        if band.isHidden { band.removeAnimation(forKey: Self.sweepKey); return }
         if !restart, band.animation(forKey: Self.sweepKey) != nil { return }
         sweptWidth = bounds.width
         let a = CABasicAnimation(keyPath: "transform.translation.x")

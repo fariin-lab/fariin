@@ -383,6 +383,61 @@ final class ChannelHistoryStoreTests: XCTestCase {
         XCTAssertNil(reg.memory(uid: "u1", cid: "A"), "no longer held: it may leave memory")
     }
 
+    @MainActor
+    func testPrewarmAndOpenJoinTheSameRead() async {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reg = ChannelHistoryRegistry<P>(directory: dir)
+        reg.prewarm(uid: "a", cid: "one", maxInFlight: 1)
+        reg.prewarm(uid: "a", cid: "two", maxInFlight: 1)
+        XCTAssertTrue(reg.isReading(uid: "a", cid: "one"))
+        XCTAssertFalse(reg.isReading(uid: "a", cid: "two"))
+        let ready = expectation(description: "both callers")
+        ready.expectedFulfillmentCount = 2
+        var first: ChannelHistoryBox<P>?
+        reg.open(uid: "a", cid: "one") { first = $0; ready.fulfill() }
+        reg.open(uid: "a", cid: "one") { box in
+            XCTAssertTrue(first === box)
+            ready.fulfill()
+        }
+        await fulfillment(of: [ready], timeout: 3)
+        XCTAssertFalse(reg.isReading(uid: "a", cid: "one"))
+    }
+
+    @MainActor
+    func testInFlightReadCannotRestoreClearedPosts() async {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seed = ChannelHistoryRegistry<P>(directory: dir).openSync(uid: "u", cid: "chan")
+        seed.history.applyPage([doc("old", 1, chg: 1)], upper: .distantFuture,
+                               full: false, fromServer: true, now: now)
+        seed.saveNow()
+        seed.flush()
+        let reg = ChannelHistoryRegistry<P>(directory: dir)
+        XCTAssertTrue(reg.hasFile(uid: "u", cid: "chan"))
+        let ready = expectation(description: "cleared history")
+        reg.open(uid: "u", cid: "chan") { box in
+            XCTAssertTrue(box.history.posts.isEmpty)
+            ready.fulfill()
+        }
+        reg.forget(uid: "u", cid: "chan")
+        await fulfillment(of: [ready], timeout: 3)
+        XCTAssertFalse(reg.hasFile(uid: "u", cid: "chan"))
+    }
+
+    @MainActor
+    func testOldCompletionCannotTakeNewSessionCallback() async {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reg = ChannelHistoryRegistry<P>(directory: dir)
+        reg.open(uid: "a", cid: "chan") { _ in XCTFail("Old session completed after sign-out") }
+        reg.removeAll()
+        let ready = expectation(description: "new session")
+        reg.open(uid: "a", cid: "chan") { _ in ready.fulfill() }
+        await fulfillment(of: [ready], timeout: 3)
+        XCTAssertNotNil(reg.memory(uid: "a", cid: "chan"))
+    }
+
     func testSignOutWipesEveryStore() {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

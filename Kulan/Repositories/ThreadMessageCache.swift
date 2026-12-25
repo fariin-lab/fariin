@@ -42,12 +42,38 @@ final class ThreadMessageCache {
         // ⚠️ The other `queue: .main` observers in the app are deliberately left alone. They hang off
         // foreground, become-active, memory-warning and player notifications, none of which run
         // against a hard suspend deadline. This one does, which is the whole reason it is different.
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.trim(to: 4)
+        }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                                                object: nil, queue: nil) { [weak self] _ in
             guard let self else { return }
+            self.trim(to: 16)
             for (cid, msgs) in self.byCid where msgs.count > self.backgroundCap {
                 self.byCid[cid] = Self.keepVisible(msgs, self.backgroundCap)
             }
+        }
+    }
+
+    // Recency covers both the decoded page and its write-deduplication copy.
+    // Never evict pending sends or a page whose disk write hasn't succeeded.
+    private var recent: [String] = []
+    private var writes: [String: Int] = [:]
+    private var writeClock = 0
+    private func touch(_ cid: String) {
+        if recent.last != cid {
+            recent.removeAll { $0 == cid }
+            recent.append(cid)
+        }
+        trim(to: 48)
+    }
+
+    private func trim(to limit: Int) {
+        while recent.count > limit, let i = recent.firstIndex(where: { writes[$0] == nil && reads[$0] == nil }) {
+            let cid = recent.remove(at: i)
+            byCid[cid] = nil
+            lastPersisted[cid] = nil
         }
     }
 
@@ -118,6 +144,7 @@ final class ThreadMessageCache {
     func store(_ cid: String, _ messages: [Message]) {
         byCid[cid] = messages.suffix(cap).map { $0 }
         persist(cid, byCid[cid] ?? [])
+        touch(cid)
     }
 
     /// Memory first, then DISK — and the disk half is why opening a chat after the app was killed no
@@ -127,13 +154,12 @@ final class ThreadMessageCache {
     /// composer were all drawn, and the bubbles were the only thing missing. That is exactly what a
     /// memory-only cache looks like from a cold start — this class said so itself, in its own header.
     ///
-    /// Reading here rather than at a new call site is deliberate: `ThreadRepository.init` already
-    /// asks this question and already renders synchronously from the answer, so the whole cold-open
-    /// path is fixed by making the answer better rather than by adding another one.
+    /// Synchronous fallback for explicit history operations. Chat opening uses loadAsync.
     func messages(for cid: String) -> [Message]? {
-        if let warm = byCid[cid] { return warm }
+        if let warm = memoryMessages(for: cid) { return warm }
         guard let cold = loadFromDisk(cid), !cold.isEmpty else { return nil }
-        byCid[cid] = cold   // one read per chat per launch; every reopen after is the warm path
+        byCid[cid] = cold
+        touch(cid)
         return cold
     }
 
@@ -145,64 +171,61 @@ final class ThreadMessageCache {
     /// on the disk queue and only hands the result to the main thread, which is all `byCid` needs.
     /// A chat already in memory is skipped, and a chat opened meanwhile keeps what it loaded itself.
     func prewarm(_ cids: [String]) {
-        // Not a chat that is already queued: the list reorders on every live snapshot, and each
-        // reorder used to queue every not-yet-landed chat a second time (2026-09-27).
-        let wanted = cids.filter { byCid[$0] == nil && !prewarmQueued.contains($0) }
-        guard !wanted.isEmpty else { return }
-        prewarmQueued.formUnion(wanted)
-        let gen = generation
-        // ⛔ ITS OWN HIGH-PRIORITY QUEUE, ONE CHAT AT A TIME — owner, 2026-09-27, the first open
-        // after launch still slow. This ran on the `.utility` disk queue, behind every write the
-        // launch queues there, so on a fresh launch it had often not finished when the finger
-        // landed, and the tap did the read and decode itself on the main thread. And it handed all
-        // twelve over only at the end, so even the top chat waited for the twelfth. Now it is
-        // user-initiated work (a tap is about to want it) and each chat lands the moment it is
-        // decoded, top chat first. Reads only, so it cannot race the writer's files.
-        warm.async { [weak self] in
-            guard let self else { return }
-            for cid in wanted {
-                guard let cold = self.loadFromDisk(cid), !cold.isEmpty else {
-                    DispatchQueue.main.async { self.prewarmQueued.remove(cid) }
-                    continue
-                }
-                DispatchQueue.main.async {
-                    self.prewarmQueued.remove(cid)
-                    // ⚠️ A sign-out in between wiped this cache; these are the OLD account's
-                    // decrypted messages and must not come back into memory.
-                    guard self.generation == gen, self.byCid[cid] == nil else { return }
-                    self.byCid[cid] = cold
-                }
-            }
+        for cid in cids where byCid[cid] == nil && reads[cid] == nil {
+            loadAsync(cid, speculative: true) { _ in }
         }
     }
-    private let warm = DispatchQueue(label: "fariin.threadcache.warm", qos: .userInteractive)
-    /// Chats handed to the warm queue and not yet landed. Main thread only.
-    private var prewarmQueued = Set<String>()
 
-    /// Memory only — never touches the disk. What a chat being opened may ask on the main thread.
-    func memoryMessages(for cid: String) -> [Message]? { byCid[cid] }
+    private final class Read {
+        let operation = BlockOperation()
+        var callbacks: [([Message]?) -> Void] = []
+    }
+    private var reads: [String: Read] = [:]
+    private let readQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "fariin.threadcache.read"
+        q.maxConcurrentOperationCount = 2
+        return q
+    }()
 
-    /// The disk copy, read and decoded OFF the main thread, handed back on it (nil = none). The
-    /// reference app's rule for opening a chat: the push never waits for message loading; the list
-    /// stays hidden until what it shows has landed (`ThreadView`'s reveal veil does that here).
-    ///
-    /// ⛔ ITS OWN LANE, NOT THE PREWARM'S — owner, 2026-09-27, the first open after launch still late.
-    /// This shared the serial `warm` queue with `prewarm`, which decodes up to twelve chats one after
-    /// another and is queued again whenever the list reorders. The chat he TAPPED therefore waited
-    /// behind a dozen decodes of chats he had not asked for. A tap is the one read that must not queue.
-    /// The main-thread handoff below already settles a race with the prewarm.
-    func loadAsync(_ cid: String, _ done: @escaping ([Message]?) -> Void) {
-        let gen = generation
-        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            let cold = self?.loadFromDisk(cid)
+    func memoryMessages(for cid: String) -> [Message]? {
+        guard let page = byCid[cid] else { return nil }
+        touch(cid)
+        return page
+    }
+
+    // A tap promotes a queued prefetch and joins its decode. Only the main queue
+    // owns reads and callbacks. A store landing during the read always wins.
+    func loadAsync(_ cid: String, speculative: Bool = false, _ done: @escaping ([Message]?) -> Void) {
+        if let page = memoryMessages(for: cid) {
+            done(page.isEmpty ? nil : page)
+            return
+        }
+        if let read = reads[cid] {
+            read.callbacks.append(done)
+            if !speculative { read.operation.queuePriority = .veryHigh }
+            return
+        }
+        let read = Read()
+        reads[cid] = read
+        read.callbacks = [done]
+        read.operation.qualityOfService = speculative ? .utility : .userInitiated
+        read.operation.queuePriority = speculative ? .normal : .veryHigh
+        read.operation.addExecutionBlock { [weak self, weak read] in
+            guard let self, let read, !read.operation.isCancelled else { return }
+            let cold = self.loadFromDisk(cid)
             DispatchQueue.main.async {
-                guard let self, self.generation == gen else { done(nil); return }
-                if let warm = self.byCid[cid] { done(warm); return }   // the prewarm won the race
-                guard let cold, !cold.isEmpty else { done(nil); return }
-                self.byCid[cid] = cold
-                done(cold)
+                guard self.reads[cid] === read else { return }
+                self.reads[cid] = nil
+                let page = self.byCid[cid] ?? cold
+                if let page, !page.isEmpty {
+                    self.byCid[cid] = page
+                    self.touch(cid)
+                }
+                for callback in read.callbacks { callback(page?.isEmpty == false ? page : nil) }
             }
         }
+        readQueue.addOperation(read.operation)
     }
 
     // UNSENT MESSAGES, kept across leaving and re-entering a chat.
@@ -232,7 +255,17 @@ final class ThreadMessageCache {
     /// Sign-out/delete: these are DECRYPTED messages — never let them survive into
     /// another account's session on this device.
     func removeAll() {
-        byCid = [:]; pendingByCid = [:]; lastPersisted = [:]; prewarmQueued = []
+        byCid = [:]; pendingByCid = [:]; lastPersisted = [:]
+        recent.removeAll()
+        writes.removeAll()
+        let abandoned = reads
+        reads.removeAll()
+        // These callbacks belong to the outgoing session. Reporting a disk miss
+        // here would start a second database read while that session is being wiped.
+        for read in abandoned.values {
+            read.operation.cancel()
+            read.callbacks.removeAll()
+        }
         generation += 1   // an in-flight `prewarm` must not land after this
         // ⚠️ AND THE DISK COPY. This used to be memory only, so signing out was enough on its own;
         // it is not any more, and a folder of decrypted conversations left behind would be the worst
@@ -357,6 +390,9 @@ final class ThreadMessageCache {
         // Equatable): every field, a few microseconds for 60 rows, nothing to forget next time.
         guard lastPersisted[cid] != slice else { return }
         lastPersisted[cid] = slice
+        writeClock += 1
+        let ticket = writeClock
+        writes[cid] = ticket
         // X1: capture the generation now, on the caller's thread, the same way `prewarm` and
         // `loadAsync` do, so this write can tell a sign-out that happened after it was queued from
         // one that happened before.
@@ -371,15 +407,33 @@ final class ThreadMessageCache {
             encoder.dateEncodingStrategy = .secondsSince1970
             // H-94: NaN or Infinity on one message (a sender's choice) made the whole save throw.
             encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
-            guard let data = try? encoder.encode(slice) else { return }
+            guard let data = try? encoder.encode(slice) else {
+                self.finishWrite(cid, ticket: ticket, success: false)
+                return
+            }
             // #22: a sign-out deleted the folder; re-create it WITH the backup exclusion, never bare.
             if !FileManager.default.fileExists(atPath: Self.directory.path) {
                 Self.makeDirectory(Self.directory)
             }
             let url = Self.fileURL(cid)
-            try? data.write(to: url, options: [.atomic])
+            do { try data.write(to: url, options: [.atomic]) }
+            catch { self.finishWrite(cid, ticket: ticket, success: false); return }
+            self.finishWrite(cid, ticket: ticket, success: true)
             try? FileManager.default.setAttributes([.protectionKey: Self.protection],
                                                    ofItemAtPath: url.path)
+        }
+    }
+
+    private func finishWrite(_ cid: String, ticket: Int, success: Bool) {
+        DispatchQueue.main.async {
+            guard self.writes[cid] == ticket else { return }
+            if success {
+                self.writes[cid] = nil
+                self.trim(to: 48)
+            } else {
+                // Keep the only good copy resident and allow the next store to retry.
+                self.lastPersisted[cid] = nil
+            }
         }
     }
 }

@@ -414,7 +414,10 @@ final class ArticleCardView: UIView {
         if window != nil { refreshProgress() }
     }
 
-    func configure(_ b: BubbleBody.ArticleCardBody, plan p: ArticleCardPlan, cid: String) {
+    private var glassAction = false
+
+    func configure(_ b: BubbleBody.ArticleCardBody, plan p: ArticleCardPlan, cid: String, glass: Bool = false) {
+        glassAction = glass
         let sameCard = body?.aid == b.aid
         body = b
         plan = p
@@ -473,7 +476,10 @@ final class ArticleCardView: UIView {
 
         button.frame = p.button
         button.layer.cornerRadius = p.button.height / 2   // 21 at the default size
-        button.backgroundColor = p.buttonFill
+        button.backgroundColor = glass ? .clear : p.buttonFill
+        button.clipsToBounds = !glass
+        button.overrideUserInterfaceStyle = glass ? (ArticleCardLook.inkIsDark(on: p.heroColor) ? .light : .dark) : .unspecified
+        PlainGlass.set(glass ? .neutral : nil, on: button)
 
         shownProgress = nil
         refreshProgress()
@@ -509,7 +515,7 @@ final class ArticleCardView: UIView {
         // "Open article", as in the mockup (owner 2026-12-01, SPEC 11.7).
         let label = b.host != .post && progress == .unread ? "Open article" : ArticleCardLook.buttonWord(progress)
         let word = NSAttributedString(string: label, attributes: [
-            .font: ArticleCardLayout.buttonFont(s), .foregroundColor: p.buttonText])
+            .font: ArticleCardLayout.buttonFont(s), .foregroundColor: glassAction ? UIColor.label : p.buttonText])
         let wordSize = BubbleText.lineSize(word)
         let chevronSide = ceil(12 * s)
         let gap: CGFloat = 5
@@ -521,7 +527,7 @@ final class ArticleCardView: UIView {
         let symbol = p.rtl ? "chevron.left" : "chevron.right"
         chevron.image = UIImage(systemName: symbol,
                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 12 * s, weight: .bold))
-        chevron.tintColor = p.buttonText
+        chevron.tintColor = glassAction ? .label : p.buttonText
         if p.rtl {
             chevron.frame = CGRect(x: x0, y: (inner.height - chevronSide) / 2, width: chevronSide, height: chevronSide)
             buttonLabel.frame = CGRect(x: chevron.frame.maxX + gap, y: (inner.height - wordSize.height) / 2,

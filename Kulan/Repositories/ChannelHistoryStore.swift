@@ -450,7 +450,10 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
     private var boxes: [String: ChannelHistoryBox<Post>] = [:]
     private var touched: [String: Int] = [:]
     private var clock = 0
-    private var waiting: [String: [(ChannelHistoryBox<Post>) -> Void]] = [:]
+    private final class Read {
+        var callbacks: [(ChannelHistoryBox<Post>) -> Void] = []
+    }
+    private var waiting: [String: Read] = [:]
     private var generation = 0
 
     init(directory: URL, diskKeep: Int = 300, memoryCap: Int = 24,
@@ -499,8 +502,10 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
     func open(uid: String, cid: String, _ done: @escaping (ChannelHistoryBox<Post>) -> Void) {
         let k = Self.key(uid, cid)
         if let b = boxes[k] { touch(k); done(b); return }
-        if waiting[k] != nil { waiting[k]?.append(done); return }
-        waiting[k] = [done]
+        if let read = waiting[k] { read.callbacks.append(done); return }
+        let read = Read()
+        read.callbacks.append(done)
+        waiting[k] = read
         startRead(k, uid: uid, cid: cid)
     }
 
@@ -511,15 +516,17 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
     /// waiting (a prewarm alone), a read that failed or found nothing inserts NOTHING: an empty
     /// store in memory must never be the one a later save writes over a good file.
     private func startRead(_ k: String, uid: String, cid: String) {
+        guard let ticket = waiting[k] else { return }
         let url = fileURL(uid: uid, cid: cid)
         let gen = generation
         io.async(qos: .userInitiated) { [weak self] in
             let h = ChannelHistoryDisk.read(url, as: Post.self)
             DispatchQueue.main.async {
                 guard let self else { return }
-                let calls = self.waiting.removeValue(forKey: k) ?? []
-                // A sign-out in between: the old account's posts never come back into memory.
-                guard self.generation == gen else { return }
+                // A stale completion must never consume the next session's callbacks.
+                guard self.generation == gen, self.waiting[k] === ticket else { return }
+                self.waiting[k] = nil
+                let calls = ticket.callbacks
                 if h == nil, calls.isEmpty, self.boxes[k] == nil { return }
                 let box = self.boxes[k] ?? self.insert(k, h ?? ChannelHistory<Post>(), url)
                 calls.forEach { $0(box) }
@@ -529,16 +536,15 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
 
     /// Read a channel's store into memory ahead of a tap, off the main thread (owner video
     /// 2026-11-30: a channel below the top 12 opened with no posts). Cheap and deduped: nothing when
-    /// it is already in memory or being read, and only a stat when there is no file. The file read
+    /// it is already in memory or being read. Even the check for a missing file
     /// runs on the disk queue like `open`, so a tap that comes first gets the same box.
     /// `maxInFlight`: skipped while that many reads are already queued (a fast list scroll must
     /// not stack reads that a tap's `openSync` would then wait behind).
     func prewarm(uid: String, cid: String, maxInFlight: Int = .max) {
         guard !cid.contains("_") else { return }
         let k = Self.key(uid, cid)
-        guard boxes[k] == nil, waiting[k] == nil, waiting.count < maxInFlight,
-              hasFile(uid: uid, cid: cid) else { return }
-        waiting[k] = []
+        guard boxes[k] == nil, waiting[k] == nil, waiting.count < maxInFlight else { return }
+        waiting[k] = Read()
         startRead(k, uid: uid, cid: cid)
     }
 
@@ -550,6 +556,14 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
         touched[k] = nil
         let url = fileURL(uid: uid, cid: cid)
         io.async { try? FileManager.default.removeItem(at: url) }
+        // A pre-clear read may have already decoded the old file. Keep any active
+        // callers, but make them join a read ordered after the deletion.
+        if let old = waiting.removeValue(forKey: k), !old.callbacks.isEmpty {
+            let replacement = Read()
+            replacement.callbacks = old.callbacks
+            waiting[k] = replacement
+            startRead(k, uid: uid, cid: cid)
+        }
     }
 
     /// Sign-out: every account's decrypted posts go, memory and disk, after any queued write.

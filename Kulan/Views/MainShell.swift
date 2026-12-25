@@ -4255,7 +4255,10 @@ struct ChatsView: View {
             // 2026-09-25: warm the top chats' saved messages off the main thread, so the first tap
             // on a chat after launch does not read and decode them inside the tap. See `prewarm`.
             .task(id: repo.conversations.prefix(12).map(\.id).joined(separator: ",")) {
-                ThreadMessageCache.shared.prewarm(repo.conversations.prefix(12).map(\.id))
+                guard !Task.isCancelled else { return }
+                let count = ProcessInfo.processInfo.isLowPowerModeEnabled ? 3 : 12
+                let top = repo.conversations.prefix(count)
+                ThreadMessageCache.shared.prewarm(top.map(\.id))
                 // ⛔ CHANNELS TOO (owner 2026-11-28, two screenshots: "when I open a channel the posts
                 // appear after it opened"). A channel opens from its own store, not the cache above
                 // (ThreadRepository init): memory seeds the first frame, but a store still on disk is
@@ -4263,8 +4266,8 @@ struct ChatsView: View {
                 // are read into memory here, off the main thread, as the chats' caches are. Any
                 // other channel's store is read when its row appears (ChatListTable `willDisplay`).
                 if let uid = AuthService.shared.uid {
-                    for c in repo.conversations.prefix(12) where !c.id.contains("_") {
-                        ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.id)
+                    for c in top where c.isChannel {
+                        ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.id, maxInFlight: 3)
                     }
                 }
             }

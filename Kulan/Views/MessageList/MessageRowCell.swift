@@ -74,7 +74,7 @@ final class MessageRowCell: UICollectionViewCell {
     /// bubble still carrying the frame of the last row this cell drew.
     var previewBubble: UIView { rowView.liftTarget }
     var stickerView: RowStickerView? { rowView.stickerView }
-    var liftOverlays: [UIView] { rowView.liftOverlays }
+    var liftOverlays: [UIView] { rowView.liftsOutline ? [] : rowView.liftOverlays }
     var swipeRiders: [UIView] { rowView.swipeRiders }
     /// The plan height this cell's row view was laid out from (diagnostics, ROWH#).
     var planHeight: CGFloat? { rowView.plan?.height }
@@ -155,7 +155,7 @@ final class MessageRowCell: UICollectionViewCell {
         let band = CALayer()
         band.frame = CGRect(x: PlainMetrics.bandInset, y: y,
                             width: max(0, plan.width - PlainMetrics.bandInset * 2),
-                            height: max(0, plan.height + (joinsBelow ? 0 : 2) - y))
+                            height: max(0, plan.height - y))
         band.backgroundColor = color.resolvedColor(with: traitCollection).cgColor
         band.cornerCurve = .continuous
         band.cornerRadius = min(PlainMetrics.bandRadius, band.bounds.height / 2)
@@ -232,8 +232,15 @@ final class MessageRowCell: UICollectionViewCell {
         (cv.delegate as? MessageListController)?.requestRunAvatarPin(from: self)
     }
 
-    /// This row is part of a group sender's run (it can carry the run's photo).
-    var hasRunSlot: Bool { rowView.runSlot != nil }
+    /// Run avatars and Plain selection checks can both follow the visible top.
+    var needsScrollPlacement: Bool {
+        rowView.runSlot != nil || (model?.plain == true && model?.selecting == true)
+    }
+
+    func pinPlainCheck(visibleTop: CGFloat, in list: UIView) {
+        guard model?.plain == true, model?.selecting == true else { return }
+        rowView.pinPlainCheck(visibleTop: rowView.convert(CGPoint(x: 0, y: visibleTop), from: list).y)
+    }
 
     /// The photo heads the run and parks at the top (`MessageRowView.runsFromTop`).
     var runsFromTop: Bool { rowView.runsFromTop }
@@ -317,7 +324,12 @@ final class MessageRowCell: UICollectionViewCell {
     var plainLiftRect: CGRect? { rowView.plainLiftRect }
     /// The whole row's view: a plain message is copied from here, because its name line is outside
     /// the bubble box and a copy of the box stops at the box's edge.
-    var liftHost: UIView { rowView }
+    var liftHost: MessageRowView { rowView }
+
+    func inlineDateMidY(in list: UIView) -> CGFloat? {
+        guard let rect = rowView.plan?.dateHeader?.capsule else { return nil }
+        return rowView.convert(rect, to: list).midY
+    }
 
     var liftFrameInWindow: CGRect {
         if let r = rowView.plainLiftRect { return rowView.convert(r, to: nil) }
@@ -507,7 +519,8 @@ final class MessageRowCell: UICollectionViewCell {
         // A channel post's share button is drawn, not a control, so VoiceOver could not reach it
         // (owner 2026-10-29 audit U7). The same rule as the button: sent, not selecting.
         var actions: [UIAccessibilityCustomAction] = []
-        if case .bubble(let b) = m.content, b.wide, !b.showsFailedBadge, b.canSwipeToReply, !m.selecting {
+        if case .bubble(let b) = m.content, b.wide, b.shareable, !b.showsFailedBadge,
+           b.canSwipeToReply, !m.selecting, !m.wasSelecting {
             actions.append(UIAccessibilityCustomAction(name: "Share") { [weak self] _ in
                 guard let self else { return false }
                 self.delegate?.rowCellDidTapShare(self)
@@ -588,6 +601,20 @@ final class MessageRowCell: UICollectionViewCell {
         default:
             break
         }
+        if let bar = b.quoteBar {
+            let title = bar.replies == nil ? "Quotes" : (bar.count > 0 ? "Replies and quotes" : "Replies")
+            add(title) { $0.delegate?.rowCellDidTapQuotes($0) }
+        }
+        if b.forwarded, b.forwardFrom != nil {
+            add("Open original post") { $0.delegate?.rowCellDidTapForwardSource($0) }
+        }
+        for chip in b.reactions where !chip.isAdd {
+            let emoji = chip.emoji
+            add("Reaction \(emoji), \(chip.count)") { cell in
+                cell.tappedReaction = emoji
+                cell.delegate?.rowCellDidTapReactions(cell)
+            }
+        }
         if let q = b.quote {
             add("Go to quoted message") { cell in
                 if q.isStatus { cell.delegate?.rowCell(cell, didTapStoryQuote: q.targetId) }
@@ -657,6 +684,7 @@ final class MessageRowCell: UICollectionViewCell {
         case .notice(let n):
             parts.append(n.text)
         case .call(let c):
+            if let caller = c.callerName, c.headerTime != nil { parts.append(caller) }
             parts.append(c.status)
             if !c.detail.isEmpty { parts.append(c.detail) }
         case .bubble(let b):
@@ -754,7 +782,7 @@ final class MessageRowCell: UICollectionViewCell {
     private func sameGeometry(_ a: MessageRowModel, _ b: MessageRowModel) -> Bool {
         // `wasSelecting` is as much a geometry input as `selecting` is: it is half of what decides
         // whether the row has a selection lane at all (see MessageRowLayout).
-        guard a.selecting == b.selecting, a.wasSelecting == b.wasSelecting, a.topSpacing == b.topSpacing,
+        guard a.plain == b.plain, a.selecting == b.selecting, a.wasSelecting == b.wasSelecting, a.topSpacing == b.topSpacing,
               a.showsUnreadDivider == b.showsUnreadDivider, a.dateHeader == b.dateHeader else { return false }
         switch (a.content, b.content) {
         case (.bubble(let x), .bubble(let y)):
@@ -776,7 +804,8 @@ final class MessageRowCell: UICollectionViewCell {
                 // and can unwrap it (2026-11-10). The tick's look alone stays a repaint.
                 && Self.hasTickSlot(x) == Self.hasTickSlot(y)
                 && x.quoteBar == y.quoteBar         // the "N Quotes" bar grows the bubble (check-3 2026-11-06)
-                && x.wide == y.wide                 // a channel post takes the whole width
+                && x.wide == y.wide
+                && x.shareable == y.shareable && x.canSwipeToReply == y.canSwipeToReply
                 && x.meta.signature == y.meta.signature
                 // The countdown is drawn over the footer and adds no size, so a change to it is
                 // geometry-neutral by construction — it belongs on the repaint path, which is what

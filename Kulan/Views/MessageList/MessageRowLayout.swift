@@ -379,6 +379,10 @@ struct BubblePlan {
     /// The pills sit OUTSIDE the bubble, under a picture, on the wallpaper (2026-09-27). They take a
     /// dark see-through fill like the time capsule, since there is no bubble colour under them.
     var reactionsFreeform: Bool = false
+    var glassReactions = false
+    /// Page coordinates, including the detached controls. The share button uses the
+    /// column edge even for short text, narrow attachments and multi-line reactions.
+    var plainColumn: CGRect? = nil
     /// The red (!) outside a failed send's bubble, in row coordinates. See `decorations`.
     var failBadge: CGRect?
     /// A channel post's "N Quotes" bar along the bubble's bottom, BUBBLE coordinates (owner 2026-11-06).
@@ -465,6 +469,9 @@ struct DividerPlan {
 }
 
 struct CallPlan {
+    var plain = false
+    var headerName: CGRect? = nil
+    var headerTime: CGRect? = nil
     var bubble: CGRect
     var disc: CGRect                    // bubble coordinates
     var status: CGRect
@@ -493,8 +500,7 @@ struct RowPlan {
     var divider: DividerPlan?
     var body: RowBodyPlan
     var checkbox: CGRect?
-    /// How far the row's finished picture is slid right right now (`MessageRowView`). Layout never
-    /// reads it: a row is the same size in and out of selection.
+    /// Horizontal offset of the content while the selection control is visible.
     var selectionShift: CGFloat = 0
     /// Where the row's own content starts (below a date pill and the unread divider), and which side
     /// it sits on (nil: a notice, never selectable). Kept so a plan can be re-dressed for a selection
@@ -545,11 +551,8 @@ enum MessageRowLayout {
         // `isShowingSelectionUI || wasShowingSelectionUI`, so the lane is still there for the ONE
         // pass that slides the circle out, and gone on the next. Keying it on `selecting` alone is
         // what left the row no space to animate out through.
-        let selectionUI = m.selecting || m.wasSelecting
-        // ⛔ SELECTION DOES NOT TOUCH THE LAYOUT (owner 2026-11-01: rows not smooth going in or out).
-        // Taking the lane off the width re-wrapped long text and changed row heights, so the list
-        // moved under the slide. The reference lays a row out once and slides the finished picture
-        // with a layer transform: nothing re-wraps, nothing re-measures, the bubble cap stays.
+        // Bubbles slide without reflow. A Plain row can use the full width, so
+        // it must give the selection lane real space before the animation starts.
         let contentX = BubbleMetrics.rowMargin
         let contentW = max(1, width - BubbleMetrics.rowMargin * 2)
 
@@ -571,7 +574,10 @@ enum MessageRowLayout {
             // A picture-styled bubble is never merged into a run (owner 2026-11-07): the normal
             // small gap above it, and its art above the outline comes on top of that (`bubble`).
             if case .text = b.body, b.picture != nil { top = max(top, 6) }
-            var p = bubble(b, originX: contentX, availableWidth: contentW, rowWidth: width,
+            let reserved = b.plain && m.selecting ? selectionShift : 0
+            var displayed = b
+            if b.plain && m.selecting { displayed.shareable = false }
+            var p = bubble(displayed, originX: contentX, availableWidth: contentW, rowWidth: width - reserved,
                            topSpacing: top)
             contentHeight = p.totalHeight
             p.plan.offsetVertically(by: y)
@@ -591,14 +597,30 @@ enum MessageRowLayout {
             let lane = c.plain && c.callerName != nil
             let col: CGFloat = lane ? PlainMetrics.textX - contentX
                 : c.callerName != nil ? BubbleMetrics.avatarSize + BubbleMetrics.avatarGap : 0
-            var p = call(c, originX: contentX + col, availableWidth: contentW - col, rowWidth: width)
-            p.bubble.origin.y += y + 8                        // .padding(.top, 8)
+            let spare = lane && m.selecting ? selectionShift : 0
+            let available = lane ? max(1, width - PlainMetrics.textX - PlainMetrics.margin - spare) : contentW - col
+            var p = call(c, originX: contentX + col, availableWidth: available, rowWidth: width)
+            let top = c.plain ? max(8, m.topSpacing) : 8
+            p.bubble.origin.y = y + top
+            if lane, let name = c.callerName, let time = c.headerTime {
+                let font = BubbleMetrics.senderNameFont
+                let small = BubbleMetrics.metaFont
+                let timeW = min(available, ceil((time as NSString).size(withAttributes: [.font: small]).width))
+                let nameW = min(max(0, available - timeW - PlainMetrics.nameToMeta),
+                                ceil((name as NSString).size(withAttributes: [.font: font]).width))
+                let header = CGRect(x: PlainMetrics.textX, y: y + top, width: nameW, height: ceil(font.lineHeight))
+                p.headerName = header
+                p.headerTime = CGRect(x: header.maxX + PlainMetrics.nameToMeta,
+                                      y: header.minY + font.ascender - small.ascender,
+                                      width: timeW, height: ceil(small.lineHeight))
+                p.bubble.origin.y = header.maxY + PlainMetrics.nameToBlock
+            }
             if col > 0 {
                 p.avatar = CGRect(x: lane ? PlainMetrics.avatarX : contentX,
-                                  y: lane ? p.bubble.minY : p.bubble.maxY - BubbleMetrics.avatarSize,
+                                  y: lane ? y + top : p.bubble.maxY - BubbleMetrics.avatarSize,
                                   width: BubbleMetrics.avatarSize, height: BubbleMetrics.avatarSize)
             }
-            contentHeight = p.bubble.height + 8
+            contentHeight = p.bubble.maxY - y
             body = .call(p)
         }
 
@@ -608,43 +630,47 @@ enum MessageRowLayout {
         // A leading row's circle sits one slide to the left of its place, so the row's own slide
         // carries it in and back out. A notice cannot be selected, as in the reference: no circle,
         // and it does not move.
-        var checkbox: CGRect?
         let leading: Bool?
         switch m.content {
         case .bubble(let b): leading = !b.isMe
         case .call(let c): leading = !c.mine
         case .notice: leading = nil
         }
-        if selectionUI, let leading {
-            let cy = checkboxMidY(m, body, top: y, height: contentHeight) - checkboxSize / 2
-            checkbox = CGRect(x: checkboxLeading - (leading ? selectionShift : 0), y: cy,
-                              width: checkboxSize, height: checkboxSize)
-        }
-
-        return RowPlan(width: width, height: y + contentHeight,
-                       dateHeader: header, divider: divider, body: body, checkbox: checkbox,
-                       selectionShift: m.selecting && leading == true ? selectionShift : 0,
-                       contentTop: y, leading: leading)
+        var result = RowPlan(width: width, height: y + contentHeight,
+                             dateHeader: header, divider: divider, body: body, checkbox: nil,
+                             contentTop: y, leading: leading)
+        positionSelection(&result, model: m)
+        return result
     }
 
-    /// The same plan dressed for `m`'s selection state: the checkbox and the slide are the only parts
-    /// of a plan that selection touches (it never touches the layout, see above), so a selection flip
-    /// re-dresses the plan the row already has instead of laying the row out again. The arithmetic
-    /// is the tail of `plan` exactly, so the two cannot disagree (perf audit L1).
+    /// A cell's transform moves its check along with the content. Compensate
+    /// once here so both cached and freshly measured rows land on the same x.
+    private static func positionSelection(_ p: inout RowPlan, model m: MessageRowModel) {
+        p.checkbox = nil
+        p.selectionShift = 0
+        guard m.selecting || m.wasSelecting, let incoming = p.leading else { return }
+        let shift: CGFloat = incoming ? selectionShift : (m.plain ? -6 : 0)
+        let x: CGFloat = m.plain ? 14 : checkboxLeading
+        let mid = checkboxMidY(m, p.body, top: p.contentTop, height: p.height - p.contentTop)
+        p.checkbox = CGRect(x: x - shift, y: mid - checkboxSize / 2,
+                            width: checkboxSize, height: checkboxSize)
+        if m.selecting { p.selectionShift = shift }
+    }
+
     static func reselected(_ p: RowPlan, for m: MessageRowModel) -> RowPlan {
-        var out = p
-        let contentHeight = p.height - p.contentTop
-        out.checkbox = nil
-        if m.selecting || m.wasSelecting, let leading = p.leading {
-            let cy = checkboxMidY(m, p.body, top: p.contentTop, height: contentHeight) - checkboxSize / 2
-            out.checkbox = CGRect(x: checkboxLeading - (leading ? selectionShift : 0), y: cy,
-                                  width: checkboxSize, height: checkboxSize)
+        if m.plain, p.leading == true, (p.selectionShift > 0) != m.selecting {
+            return plan(m, width: p.width)
         }
-        out.selectionShift = m.selecting && p.leading == true ? selectionShift : 0
+        var out = p
+        positionSelection(&out, model: m)
         return out
     }
 
-    // ── The bubble ──
+    /// Keep the check beside the parked avatar, stopping before the row ends.
+    static func pinnedCheckTop(_ original: CGFloat, visibleTop: CGFloat, height: CGFloat) -> CGFloat {
+        let parked = floor(visibleTop + (BubbleMetrics.avatarSize - checkboxSize) / 2)
+        return max(original, min(parked, height - checkboxSize - 4))
+    }
 
     private struct BubbleResult { var plan: BubblePlan; var totalHeight: CGFloat }
 
@@ -667,11 +693,16 @@ enum MessageRowLayout {
     /// photo, the first line, the top of a picture), so it reads as that message's; bubbles keep it
     /// in the middle of the row.
     private static func checkboxMidY(_ m: MessageRowModel, _ body: RowBodyPlan, top: CGFloat, height: CGFloat) -> CGFloat {
+        if m.plain, case .call(let c) = body { return c.avatar?.midY ?? c.bubble.midY }
         guard m.plain, case .bubble(let row) = m.content, case .bubble(let b) = body else { return top + height / 2 }
         if let a = b.avatar { return a.midY }
         if let name = b.senderName { return name.midY }
+        if let forward = b.forwarded {
+            let line = b.forwardFromPlan == nil ? forward.height : ceil(BubbleMetrics.fwdFromFont.lineHeight)
+            return forward.minY + line / 2
+        }
         if row.boxless, b.text.height > 0 {
-            return b.bubble.minY + b.text.minY + min(b.text.height, BubbleMetrics.bodyFont.lineHeight) / 2
+            return b.bubble.minY + b.text.minY + min(b.text.height, ceil(BubbleMetrics.bodyFont.lineHeight)) / 2
         }
         return b.bubble.minY + min(b.bubble.height / 2, 17.5)
     }
@@ -692,8 +723,7 @@ enum MessageRowLayout {
 
     /// How much of the box under the last thing drawn is empty, given back to the row.
     private static func plainTail(_ b: BubbleRow, _ p: BubblePlan) -> CGFloat {
-        guard b.boxless, p.quoteBar == nil, !p.reactionsFreeform else { return 0 }
-        if !p.reactions.isEmpty { return 6 }                                      // `gapBelow`
+        guard b.boxless, b.storyReply == nil else { return 0 }
         if p.mediaPlan?.caption != nil || p.albumPlan?.caption != nil { return 10 }   // `captionBlock`
         return plainInset(b).height
     }
@@ -705,8 +735,10 @@ enum MessageRowLayout {
         let lane = b.sender.map { !$0.nameOnly } ?? false
         let x = lane ? PlainMetrics.textX : PlainMetrics.margin
         // The whole column on a phone; on a wide screen (an iPad) a line of words stays readable.
-        let cap = rowWidth > 500 && !b.wide ? BubbleMetrics.maxBubbleWidth(in: rowWidth) : .greatestFiniteMagnitude
-        let right = max(x + 1, min(rowWidth - PlainMetrics.margin, x + cap))
+        let cap: CGFloat = rowWidth > 500 ? floor(rowWidth * (rowWidth >= 768 ? 0.65 : 0.85)) : .greatestFiniteMagnitude
+        let side: CGFloat = b.showsFailedBadge ? 28
+            : (b.wide && b.shareable && b.canSwipeToReply ? PlainMetrics.sideButtonsWidth : 0)
+        let right = max(x + 1, min(rowWidth - PlainMetrics.margin - side, x + cap))
         let w = right - x
         let head = b.sender?.showsName == true
         var y = topSpacing
@@ -727,10 +759,12 @@ enum MessageRowLayout {
                 .font: BubbleMetrics.senderNameFont,
                 .foregroundColor: s.nameOnly ? BubblePalette.receivedText : BubblePalette.senderColor(s.colorSeed)])
             let one = BubbleText.size(attr, width: .greatestFiniteMagnitude)
-            let meta = BubbleText.lineSize(BubbleText.meta(b.meta, isMe: false, color: BubblePalette.receivedMeta))
+            let meta = BubbleText.lineSize(BubbleText.meta(b.meta, isMe: false, color: BubblePalette.receivedMeta, plainHeader: true))
             let tick: CGFloat = s.verified ? 4 + BubbleMetrics.verifiedSide : 0
             // The time always keeps its room; a long name is cut, and the tag goes before the name is.
-            let room = max(0, w - meta.width - PlainMetrics.nameToMeta - tick)
+            let separate = meta.width + PlainMetrics.nameToMeta + tick + min(one.width, 44) > w
+            let timeWidth = min(meta.width, w)
+            let room = max(0, w - tick - (separate ? 0 : timeWidth + PlainMetrics.nameToMeta))
             let nameW = min(one.width, room)
             name = CGRect(x: x, y: y, width: nameW, height: one.height)
             nameAttr = attr
@@ -741,17 +775,18 @@ enum MessageRowLayout {
                 end += tick
             }
             if let chip {
-                let chipW = min(chip.size.width, room - nameW - BubbleMetrics.roleGap)
+                let lead = PlainMetrics.nameToMeta + 5
+                let chipW = min(chip.size.width, room - nameW - lead - 10)
                 if chipW >= BubbleMetrics.roleMinWidth {
-                    chipRect = CGRect(x: end + BubbleMetrics.roleGap, y: y + (one.height - chip.size.height) / 2,
+                    chipRect = CGRect(x: end + lead, y: y + (one.height - chip.size.height) / 2,
                                       width: chipW, height: chip.size.height)
-                    end += BubbleMetrics.roleGap + chipW
+                    end += lead + chipW + 10
                 }
             }
             // On the name's own baseline.
-            metaRow = CGRect(x: end + PlainMetrics.nameToMeta,
-                             y: y + BubbleMetrics.senderNameFont.ascender - BubbleMetrics.metaFont.ascender,
-                             width: meta.width, height: meta.height)
+            metaRow = CGRect(x: separate ? x : end + PlainMetrics.nameToMeta,
+                             y: separate ? y + one.height : y + BubbleMetrics.senderNameFont.ascender - BubbleMetrics.metaFont.ascender,
+                             width: timeWidth, height: meta.height)
             if lane, s.showsAvatar {
                 // Centred between the name's caps and the first line of words.
                 let f = BubbleMetrics.senderNameFont
@@ -760,7 +795,7 @@ enum MessageRowLayout {
                 avatar = CGRect(x: PlainMetrics.avatarX, y: y + max(0, centre - BubbleMetrics.avatarSize / 2),
                                 width: BubbleMetrics.avatarSize, height: BubbleMetrics.avatarSize)
             }
-            y += one.height
+            y += one.height + (separate ? meta.height : 0)
         }
         if let a = avatar, var r = reply {
             // The frame grows left and down to hold the curve; what is inside it moves right.
@@ -803,8 +838,10 @@ enum MessageRowLayout {
         // Under a story card the box keeps its place: its own inset lines the words up with the picture.
         let inset = b.storyReply == nil ? plainInset(b) : .zero
         let originX = x - inset.width
+        // Reserve failure space once for the header, body and footer alike.
+        inner.showsFailedBadge = false
         var out = bubbleBody(inner, originX: originX,
-                             availableWidth: right + (b.wide ? 0 : inset.width) - originX,
+                             availableWidth: right + inset.width - originX,
                              rowWidth: rowWidth, topSpacing: y - inset.height)
         out.totalHeight = max(out.totalHeight - plainTail(b, out.plan), avatar?.maxY ?? 0)
 
@@ -839,12 +876,38 @@ enum MessageRowLayout {
             let words = r.label.union(r.face).offsetBy(dx: r.frame.minX - box.x, dy: r.frame.minY - box.y)
             out.plan.quote = words
         }
-        // The Replies bar pads its own words; under a picture, which has no inset, it steps out by it.
-        if b.boxless, inset.width == 0, b.storyReply == nil, var bar = out.plan.quoteBar {
-            bar.origin.x -= BubbleMetrics.hPad
-            bar.size.width += BubbleMetrics.hPad
-            out.plan.quoteBar = bar
+        // Footer controls live below the actual content, including a caption or a
+        // continuation's own metadata. Their tap rects use the very same frames.
+        var bottom = out.totalHeight
+        if !out.plan.reactions.isEmpty {
+            var left = x
+            var top = bottom + PlainMetrics.capsuleSpacing
+            for i in out.plan.reactions.indices {
+                var chip = out.plan.reactions[i]
+                chip.size.width = min(chip.width, w)
+                if left > x && left + chip.width > right {
+                    left = x
+                    top = bottom + PlainMetrics.capsuleSpacing
+                }
+                chip.origin = CGPoint(x: left, y: top)
+                out.plan.reactions[i] = chip
+                left = chip.maxX + BubbleMetrics.reactionChipGap
+                bottom = chip.maxY
+            }
         }
+        if out.plan.quoteBarAttr != nil {
+            let top = bottom + PlainMetrics.capsuleSpacing
+            out.plan.quoteBar = CGRect(x: x - box.x, y: top - box.y, width: w, height: PlainMetrics.capsuleHeight)
+            bottom = top + PlainMetrics.capsuleHeight
+        }
+        if b.showsFailedBadge {
+            let size = BubbleMetrics.failBadge
+            let center = max(topSpacing + size / 2, bottom - 16.5)
+            out.plan.failBadge = CGRect(x: right + 28 - size, y: center - size / 2, width: size, height: size)
+            bottom = max(bottom, center + size / 2)
+        }
+        out.totalHeight = bottom
+        out.plan.plainColumn = CGRect(x: x, y: topSpacing, width: w, height: max(0, bottom - topSpacing))
         return out
     }
 
@@ -856,6 +919,7 @@ enum MessageRowLayout {
             let box = t.linkPreview?.articleSentence != nil && t.linkPreview?.quotedArticle != nil
             return box ? PlainMetrics.nameToBlock : PlainMetrics.nameToText
         case .jumbomoji, .tombstone: return PlainMetrics.nameToText
+        case .contact: return 11 + BubbleMetrics.hairline
         case .file: return PlainMetrics.nameToFile
         case .voice: return PlainMetrics.nameToFile - 3   // its button already stands taller than its row
         default: return PlainMetrics.nameToBlock
@@ -955,11 +1019,11 @@ enum MessageRowLayout {
         let plainWide: Bool = {
             guard b.boxless else { return false }
             switch b.body {
-            case .text, .media, .album: return true
+            case .text, .media, .album, .file, .voice, .contact, .location: return true
             default: return false
             }
         }()
-        let maxBubble = b.wide ? max(1, columnW - 44)
+        let maxBubble = b.wide ? (b.plain ? columnW : max(1, columnW - 44))
             : plainWide ? columnW : min(BubbleMetrics.maxBubbleWidth(in: rowWidth), columnW)
         // ⛔ A PICTURE STYLE (owner 2026-11-07, `PictureStyles`): text bubbles only. The bubble rect
         // stays the bubble's own OUTLINE; the picture's art reaches past it by `art` on each side,
@@ -1660,7 +1724,7 @@ enum MessageRowLayout {
             // bubble's colours. The time stays on the picture.
             let bareWithBar = b.quoteBar != nil && plan.mediaPlan?.caption == nil && plan.albumPlan?.caption == nil
                 && (plan.mediaPlan != nil || plan.albumPlan != nil)
-            let inside = (plan.mediaPlan == nil && plan.albumPlan == nil) || captioned || bareWithBar
+            let inside = b.plain || (plan.mediaPlan == nil && plan.albumPlan == nil) || captioned || bareWithBar
 
             // ⛔ EVERY REACTION, NO "+n" (owner 2026-11-03, a channel post with 5 showing 3 and "+2",
             // beside the reference app's post with twelve). Inside a bubble the pills wrap onto as
@@ -1695,7 +1759,7 @@ enum MessageRowLayout {
                         // On the solid accent pill of mine (see `ReactionChipView.configure`), the page
                         // colour: the accent is `.label`, black in light mode and WHITE in dark, so a
                         // fixed white number vanished on it in dark mode (owner 2026-10-30).
-                        .foregroundColor: chip.mine ? (inside && !b.strong ? UIColor.systemBackground : BubblePalette.accent)
+                        .foregroundColor: chip.mine ? ((inside && !b.strong) || b.soft ? UIColor.systemBackground : BubblePalette.accent)
                                                     : UIColor.secondaryLabel]))
                 }
                 return (s, chip.mine, chip.faces)   // the faces on pictures too (owner, 2026-09-27)
@@ -1728,7 +1792,17 @@ enum MessageRowLayout {
             let total = widths.reduce(0, +)
                 + CGFloat(max(0, chips.count - 1)) * BubbleMetrics.reactionChipGap
 
-            if inside {
+            if b.plain {
+                // The page owns these chips. Do not enlarge an article, map or photo to fit
+                // them, or move its time. Wrap at the column width after the body is measured.
+                plan.glassReactions = true
+                for (i, chip) in chips.enumerated() {
+                    plan.reactions.append(CGRect(x: 0, y: 0, width: widths[i], height: height))
+                    plan.reactionAttrs.append(chip.0)
+                    plan.reactionMine.append(chip.1)
+                    plan.reactionFaces.append(chip.2)
+                }
+            } else if inside {
                 // ⚠️ THE BUBBLE GROWS DOWNWARD, WHICH IS WHY THIS IS SAFE TO DO HERE. Everything above
                 // is positioned from the bubble's TOP and was laid out before `decorations` ran, so
                 // extending the bottom edge moves none of it. Growing upward, or widening from the
@@ -2006,6 +2080,7 @@ enum MessageRowLayout {
                     cy = (capsule?.midY ?? meta.midY) - height / 2
                 }
                 plan.reactionsFreeform = true
+                plan.glassReactions = b.soft
                 for (i, w) in widths.enumerated() {
                     plan.reactions.append(CGRect(x: cx, y: cy, width: w, height: height))
                     plan.reactionAttrs.append(chips[i].0)
@@ -2036,7 +2111,7 @@ enum MessageRowLayout {
         // the Quotes page. Last, under the reactions and the time, so none of their arithmetic moves:
         // the bubble only grows downward. Pills hanging off a bare picture move down with the edge.
         if let qb = b.quoteBar {
-            let barH: CGFloat = 44   // a little taller for the bigger words and faces (owner 2026-11-07)
+            let barH: CGFloat = b.plain ? 0 : 44
             var grown = plan.bubble
             let top = grown.height
             grown.size.height += barH
@@ -2070,7 +2145,7 @@ enum MessageRowLayout {
             // padding, the icon or up to three 30 pt faces, 10 pt, the words, the chevron, padding)
             // decide a minimum; a narrower bubble grows to it, never past the column. The time is
             // laid out from the bubble's trailing edge, so it moves with it.
-            if let words = plan.quoteBarAttr {
+            if !b.plain, let words = plan.quoteBarAttr {
                 let lead = QuoteBarView.lead(faces: min(3, plan.quoteBarFaces.count), icon: plan.quoteBarIcon)
                 let need = ceil(words.size().width) + lead + BubbleMetrics.hPad * 2 + 12 + 16
                 let grow = min(need, columnW) - grown.width
@@ -2400,7 +2475,7 @@ enum MessageRowLayout {
                               forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
         var y = startY
         // A channel post's picture fills the bubble's width (taller ones up to 1.25 × as high).
-        let box = b.wide ? wideMediaBox(m, width: maxBubble) : mediaBox(m, maxBubbleWidth: maxBubble)
+        let box = b.wide ? wideMediaBox(m, width: maxBubble, plain: b.plain) : mediaBox(m, maxBubbleWidth: maxBubble)
         // A reply quote or an in-bubble name over a very thin picture would be crushed to a few
         // points, so the bubble is at least 120 wide then; the picture fills it (aspect fill).
         let hasHeader = m.kind != .sticker && (b.quote != nil || headerInBubble(b))
@@ -2738,9 +2813,10 @@ enum MessageRowLayout {
                              senderNameAttr: NSAttributedString?, senderNameSize: CGSize,
                              forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
         let y = startY
-        let hPad: CGFloat = 13, vPad: CGFloat = 10, gap: CGFloat = 10
+        let hPad: CGFloat = 13, vPad: CGFloat = 10, gap: CGFloat = b.plain ? 8 : 10
         let hasPreview = f.localPreview != nil || !(f.previewUrl?.isEmpty ?? true)
-        let slotSize = hasPreview ? CGSize(width: 44, height: 58) : CGSize(width: 26, height: 26)
+        let slotSize = b.plain ? CGSize(width: 44, height: 44)
+            : (hasPreview ? CGSize(width: 44, height: 58) : CGSize(width: 26, height: 26))
         let maxContent = max(1, maxBubble - hPad * 2)
 
         let nameAttr = NSAttributedString(string: f.name, attributes: [
@@ -2866,7 +2942,7 @@ enum MessageRowLayout {
         let plan: MusicPlan
         var metaRect: CGRect = .zero
         if !mu.isPlaylist {
-            let side: CGFloat = 46
+            let side: CGFloat = b.plain ? 44 : 46
             let button = CGRect(x: hPad, y: innerY, width: side, height: side)
             let textX = hPad + side + gap
             let textW = max(1, contentW - side - gap)
@@ -2877,14 +2953,17 @@ enum MessageRowLayout {
             let bar = CGRect(x: textX, y: innerY, width: textW, height: 18)
             innerY += 18
             // With a caption the footer moves under the words, so the times take the whole row.
+            // Playback time remains visible even when the send time moved into the header.
+            let timeHeight = b.plain ? max(metaSize.height, ceil(UIFont.monospacedDigitSystemFont(
+                ofSize: 12, weight: .regular).lineHeight)) : metaSize.height
             let times = CGRect(x: textX, y: innerY,
-                               width: max(1, captioned ? textW : textW - metaSize.width - 6),
-                               height: metaSize.height)
+                               width: max(1, captioned || b.meta.isBlank ? textW : textW - metaSize.width - 6),
+                               height: timeHeight)
             if !captioned {
                 metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
                                   width: metaSize.width, height: metaSize.height)
             }
-            innerY += metaSize.height + (captioned ? 0 : vPad)
+            innerY += timeHeight + (captioned ? 0 : vPad)
             plan = MusicPlan(button: button, title: title, subtitle: sub, bar: bar, times: times,
                              chevron: nil, rows: [])
         } else {
@@ -3013,7 +3092,7 @@ enum MessageRowLayout {
         // differs from the 224 he rejected in August. A fraction narrows with the screen; a fixed
         // width does not, and standing still while the screen grew is what made a long note look
         // short beside another app's. See `VoiceMessageView.widthFraction`.
-        let contentW = max(1, maxBubble * VoiceMessageView.widthFraction - hPad * 2)
+        let contentW = max(1, maxBubble * (b.plain ? 1 : VoiceMessageView.widthFraction) - hPad * 2)
         // Under an in-bubble name (owner 2026-10-18). The note's width is fixed; the name truncates.
         var innerY = contentTop(b, senderNameSize: senderNameSize, forwardedSize: forwardedSize,
                                 otherwise: vPad)
@@ -3083,7 +3162,9 @@ enum MessageRowLayout {
         // timestamp's whenever the 55pt floor is taller than the stack. Centred on the timestamp's
         // line now; the dot and the mic are centred on the duration, so they come with it. The
         // wave, the speed pill and the disc keep their places.
-        let durY = metaRect.midY - durH / 2
+        // In a Plain header the empty footer has no baseline. Keep the entire duration
+        // (and its unread dot) in the waveform stack, above the next reaction or row.
+        let durY = b.meta.isBlank ? stackTop + waveH + 6 : metaRect.midY - durH / 2
         let plan = VoicePlan(
             disc: CGRect(x: hPad, y: innerY + (contentH - disc) / 2, width: disc, height: disc),
             wave: CGRect(x: columnStart, y: stackTop, width: waveW, height: waveH),
@@ -4003,7 +4084,7 @@ enum MessageRowLayout {
                                  senderNameAttr: NSAttributedString?, senderNameSize: CGSize,
                                  forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
         let y = startY
-        let bubbleW = min(columnW, maxBubble * 0.85)
+        let bubbleW = min(columnW, b.plain ? maxBubble : maxBubble * 0.85)
         // Under an in-bubble name (owner 2026-10-18), as in `media`.
         var innerY: CGFloat = contentTop(b, senderNameSize: senderNameSize,
                                          forwardedSize: forwardedSize, otherwise: 0)
@@ -4023,7 +4104,7 @@ enum MessageRowLayout {
         let map = CGRect(x: 0, y: innerY, width: bubbleW, height: locationMapHeight)
         innerY = map.maxY
 
-        let pad: CGFloat = 12, gap: CGFloat = 10
+        let pad: CGFloat = b.boxless ? 0 : 12, gap: CGFloat = 10
         let labelAttr = NSAttributedString(string: l.label, attributes: [
             .font: UIFont.systemFont(ofSize: 16, weight: .semibold), .foregroundColor: textColor])
         // ⛔ ONE ROW: PIN · PLACE · TIME — owner, 2026-09-29, two location bubbles circled: the time
@@ -4036,7 +4117,7 @@ enum MessageRowLayout {
         let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: metaColor)
         let metaSize = BubbleText.lineSize(metaAttr)
         let rowH = max(pinW, labelH, 22)
-        let rowTop = innerY + pad
+        let rowTop = innerY + (b.boxless ? 8 : pad)
         let pinGap: CGFloat = pinW > 0 ? gap : 0
         let labelW = max(1, bubbleW - pad * 2 - pinW - pinGap - gap - metaSize.width)
         let plan = LocationPlan(
@@ -4053,12 +4134,14 @@ enum MessageRowLayout {
                               width: metaSize.width, height: metaSize.height)
         innerY = rowTop + rowH + pad
         if let action = l.action {
-            plan2.button = CGRect(x: pad, y: innerY - 2, width: bubbleW - pad * 2, height: 38)
+            let actionHeight: CGFloat = b.plain ? PlainMetrics.capsuleHeight : 38
+            let gapBefore: CGFloat = b.boxless ? PlainMetrics.capsuleSpacing : -2
+            plan2.button = CGRect(x: pad, y: innerY + gapBefore, width: bubbleW - pad * 2, height: actionHeight)
             plan2.buttonAttr = NSAttributedString(string: action, attributes: [
                 .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                 // Bubble text colour, not red (owner 2026-11-14: red on the blue bubble read badly).
                 .foregroundColor: textColor])
-            innerY += 38 + pad - 2
+            innerY += actionHeight + pad + gapBefore
         }
 
         let bubbleRect = CGRect(x: b.isMe ? (columnX + columnW - bubbleW) : columnX,
@@ -4091,7 +4174,9 @@ enum MessageRowLayout {
                                 forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
         let y = startY
         let bubbleW = min(columnW, maxBubble)
-        let pad: CGFloat = 12, gap: CGFloat = 10, avatar: CGFloat = 44, chevW: CGFloat = 14
+        let pad: CGFloat = b.boxless ? 10 : 12, gap: CGFloat = 10
+        let accent: CGFloat = b.boxless ? 3 : 0
+        let avatar: CGFloat = b.boxless ? 40 : 44, chevW: CGFloat = 14
         var innerY: CGFloat = 0
         var quoteRect: CGRect?
         var quoteInner: QuoteInnerPlan?
@@ -4112,10 +4197,10 @@ enum MessageRowLayout {
             .font: UIFont.systemFont(ofSize: 17, weight: .semibold), .foregroundColor: textColor])
         let nameH = lineSizeOf(nameAttr).height
         let rowH = max(avatar, nameH)
-        let nameW = max(1, bubbleW - pad * 2 - avatar - gap - 6 - chevW)
+        let nameW = max(1, bubbleW - pad * 2 - accent - avatar - gap - 6 - chevW)
         var plan = ContactPlan(
-            avatar: CGRect(x: pad, y: innerY + (rowH - avatar) / 2, width: avatar, height: avatar),
-            name: CGRect(x: pad + avatar + gap, y: innerY + (rowH - nameH) / 2,
+            avatar: CGRect(x: pad + accent, y: innerY + (rowH - avatar) / 2, width: avatar, height: avatar),
+            name: CGRect(x: pad + accent + avatar + gap, y: innerY + (rowH - nameH) / 2,
                          width: nameW, height: nameH),
             nameAttr: nameAttr,
             chevron: CGRect(x: bubbleW - pad - chevW, y: innerY + (rowH - chevW) / 2,
@@ -4130,10 +4215,12 @@ enum MessageRowLayout {
         innerY = b.meta.isBlank ? metaRect.minY : metaRect.maxY + 10
 
         if c.canMessage {
-            let attr = NSAttributedString(string: "message", attributes: [
+            let attr = NSAttributedString(string: b.boxless ? "Message" : "message", attributes: [
                 .font: UIFont.systemFont(ofSize: 16, weight: .medium), .foregroundColor: textColor])
             let size = lineSizeOf(attr)
-            let button = CGRect(x: pad, y: innerY, width: bubbleW - pad * 2, height: 40)
+            let button = b.boxless
+                ? CGRect(x: accent, y: innerY, width: bubbleW - accent, height: 36)
+                : CGRect(x: pad, y: innerY, width: bubbleW - pad * 2, height: b.plain ? PlainMetrics.capsuleHeight : 40)
             plan.button = button
             plan.buttonAttr = attr
             plan.buttonLabel = CGRect(x: button.midX - size.width / 2,
@@ -4141,7 +4228,7 @@ enum MessageRowLayout {
                                       width: size.width, height: size.height)
             innerY = button.maxY
         }
-        innerY += pad
+        if !b.boxless { innerY += pad }
 
         let bubbleRect = CGRect(x: b.isMe ? (columnX + columnW - bubbleW) : columnX,
                                 y: y, width: bubbleW, height: innerY)
@@ -4178,7 +4265,7 @@ enum MessageRowLayout {
                                 forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
         let y = startY
         // A channel post's width (`maxBubble` is already the wide one for channels).
-        let bubbleW = max(200, min(columnW, maxBubble))
+        let bubbleW = max(b.plain ? 1 : 200, min(columnW, maxBubble))
         let pad = ArticleCardLayout.sidePad
         var innerY: CGFloat = contentTop(b, senderNameSize: senderNameSize,
                                          forwardedSize: forwardedSize, otherwise: 0)
@@ -4204,7 +4291,7 @@ enum MessageRowLayout {
         let metaTop = innerY + 8
         let metaRect = CGRect(x: measured.plan.rtl ? pad : bubbleW - pad - metaSize.width, y: metaTop,
                               width: metaSize.width, height: metaSize.height)
-        innerY = metaRect.maxY + 8
+        innerY = b.meta.isBlank ? measured.bottom + ArticleCardLayout.buttonInset : metaRect.maxY + 8
 
         let bubbleRect = CGRect(x: b.isMe ? (columnX + columnW - bubbleW) : columnX,
                                 y: y, width: bubbleW, height: innerY)
@@ -4637,8 +4724,8 @@ enum MessageRowLayout {
     /// A channel post's photo or video (owner 2026-10-29): the full width, its own shape, a tall
     /// one capped at 1.25 × the width and a wide one at 2.5 : 1. Stickers and bare gifs keep their
     /// size; a gif with words under it (`gifCarriesWords`) takes this box too (2026-11-21).
-    static func wideMediaBox(_ m: BubbleBody.MediaBody, width: CGFloat) -> CGSize {
-        guard m.kind == .photo || m.kind == .video || (m.kind == .gif && gifCarriesWords(m)) else {
+    static func wideMediaBox(_ m: BubbleBody.MediaBody, width: CGFloat, plain: Bool = false) -> CGSize {
+        guard m.kind == .photo || m.kind == .video || (m.kind == .gif && (plain || gifCarriesWords(m))) else {
             return mediaBox(m, maxBubbleWidth: width)
         }
         let aspect: CGFloat = {
@@ -5113,11 +5200,12 @@ enum MessageRowLayout {
     private static func call(_ c: CallRow, originX: CGFloat, availableWidth: CGFloat,
                              rowWidth: CGFloat) -> CallPlan {
         let strong = c.mine && !c.plain   // the white ink is for the strong bubble only (2026-12-25)
+        let titleFont = UIFont.systemFont(ofSize: 16, weight: c.plain ? .medium : .semibold)
         let statusAttr = NSAttributedString(string: c.status, attributes: [
-            .font: UIFont.systemFont(ofSize: 16, weight: .semibold),
+            .font: titleFont,
             // A Focus-silenced call is grey, as the reference draws it.
             .foregroundColor: strong ? UIColor.white : (c.silenced ? UIColor.secondaryLabel : UIColor.label)])
-        let detailAttr = NSAttributedString(string: c.detail, attributes: [
+        let detailAttr = NSAttributedString(string: c.cardDetail ?? c.detail, attributes: [
             .font: UIFont.systemFont(ofSize: 13),
             .foregroundColor: strong ? UIColor.white.withAlphaComponent(0.75) : UIColor.secondaryLabel])
 
@@ -5126,17 +5214,18 @@ enum MessageRowLayout {
         let statusW = BubbleText.size(statusAttr, width: .greatestFiniteMagnitude).width
         let detailW = BubbleText.size(detailAttr, width: .greatestFiniteMagnitude).width
         let textW = max(122, max(statusW, detailW))           // 122 + 28 padding = 150 at its narrowest
-        let ceiling = min(availableWidth, rowWidth * 0.7)
+        let ceiling = c.plain ? availableWidth : min(availableWidth, rowWidth * 0.7)
         let bubbleW = min(ceiling, hPad * 2 + discSize + gap + textW)
-        let bubbleH: CGFloat = 60
+        let singleLine = c.plain && detailAttr.length == 0
+        let bubbleH: CGFloat = singleLine ? 48 : 60
         let x = c.mine ? (originX + availableWidth - bubbleW) : originX
 
-        let disc = CGRect(x: hPad, y: (bubbleH - discSize) / 2, width: discSize, height: discSize)
-        let textX = hPad + discSize + gap
-        let textW2 = max(1, bubbleW - textX - hPad)
-        let statusH = ceil(UIFont.systemFont(ofSize: 16, weight: .semibold).lineHeight)
+        let disc = CGRect(x: c.plain ? bubbleW - discSize - 8 : hPad, y: (bubbleH - discSize) / 2, width: discSize, height: discSize)
+        let textX = c.plain ? hPad : hPad + discSize + gap
+        let textW2 = max(1, bubbleW - hPad * 2 - discSize - gap)
+        let statusH = ceil(titleFont.lineHeight)
         let detailH = ceil(UIFont.systemFont(ofSize: 13).lineHeight)
-        let stackH = statusH + 2 + detailH
+        let stackH = singleLine ? statusH : statusH + 2 + detailH
         let top = (bubbleH - stackH) / 2
 
         let iconColor: UIColor = c.silenced ? .secondaryLabel
@@ -5147,7 +5236,7 @@ enum MessageRowLayout {
                                 : BubblePalette.accent.withAlphaComponent(0.14))
 
         return CallPlan(
-            bubble: CGRect(x: x, y: 0, width: bubbleW, height: bubbleH),
+            plain: c.plain, bubble: CGRect(x: x, y: 0, width: bubbleW, height: bubbleH),
             disc: disc,
             status: CGRect(x: textX, y: top, width: textW2, height: statusH),
             detail: CGRect(x: textX, y: top + statusH + 2, width: textW2, height: detailH),
@@ -5162,6 +5251,7 @@ extension BubblePlan {
     mutating func offsetVertically(by dy: CGFloat) {
         guard dy != 0 else { return }
         bubble.origin.y += dy
+        plainColumn?.origin.y += dy
         avatar?.origin.y += dy
         senderName?.origin.y += dy
         verifiedMark?.origin.y += dy

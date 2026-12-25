@@ -701,6 +701,9 @@ struct CallRow: Equatable {
     /// Group call rows by someone else carry their face beside them (owner 2026-10-20).
     var callerName: String? = nil
     var callerPhoto: String? = nil
+    var callerKey: String = ""
+    var headerTime: String? = nil
+    var cardDetail: String? = nil
     /// A plain chat (2026-12-25): theirs lines up with the plain messages, mine takes the soft tint's
     /// dark words.
     var plain: Bool = false

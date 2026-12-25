@@ -308,6 +308,7 @@ struct NativeMessageList: UIViewControllerRepresentable {
         let provided = rowModelsProvider?()
         let rowModels = provided?.0 ?? self.rowModels
         let uikitModelsVersion = provided?.1 ?? self.uikitModelsVersion
+        vc.animateStyleChange(to: rowModels.values.first?.plain, in: cid)
         vc.rowModels = rowModels   // BEFORE apply: measure + cell provider see the same frozen routing
         // ⛔ WARM EVERY PICTURE'S PLACEHOLDER OFF THE MAIN THREAD, HERE, BEFORE ANY OF THEM IS
         // DEQUEUED. Measured from his log, 2026-08-30: media rows averaged 2.0ms and peaked at
@@ -547,6 +548,20 @@ final class BarTouchView: UIView {
 final class MessageListController: UIViewController, UICollectionViewDelegate, UIGestureRecognizerDelegate {
     var coordinator: NativeMessageList.Coordinator!
     private var collectionView: UICollectionView!
+
+    /// The diffable list normally reconfigures without animations. Fade only on
+    /// an effective change to this chat, leaving selection, playback and scrolling intact.
+    func animateStyleChange(to plain: Bool?, in chat: String) {
+        guard chat == cid, let plain, let previous = rowModels.values.first?.plain,
+              previous != plain else { return }
+        hideParkedDate()
+        guard let list = collectionView, list.window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.4
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        list.layer.add(fade, forKey: "messageStyle")
+    }
     private var layout: MessageLayout!
 
     // MARK: History header (the group card at the start of the chat)
@@ -1018,8 +1033,13 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// the first apply.
     private(set) var planStore = RowPlanStore()
     var cid: String = "" {                            // the conversation, for the rows' own image loads
-        didSet { if cid != oldValue, !cid.isEmpty { planStore = RowPlanStore.forChat(cid) } }
+        didSet {
+            guard cid != oldValue, !cid.isEmpty else { return }
+            revealStart = CACurrentMediaTime()
+            planStore = RowPlanStore.forChat(cid)
+        }
     }
+    private var revealStart: CFTimeInterval?
     var uikitMenu: (String) -> UIMenu? = { _ in nil }
     var onUikitDoubleTap: (String) -> Void = { _ in }
     var hostedDoubleTap: (String) -> Bool = { _ in false }
@@ -4673,9 +4693,14 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         didReveal = true
         collectionView.alpha = 1
         if !currentIds.isEmpty { PerfTrace.mark("chat_open_first_rows") }   // owner 2026-10-21 timing log
-        // First frame is on screen â€” from here on, keep an extra viewport of rows rendered on each side so
-        // scrolling always reveals already-rendered bubbles (the connected-sheet feel).
-        layout.overdrawEnabled = true
+        // The list may reveal an empty state before the first rows arrive.
+        if let start = revealStart {
+            let phase = currentIds.isEmpty ? "empty" : "rows"
+            PerfTrace.span("chat_controller_to_reveal_" + phase, ms: Int((CACurrentMediaTime() - start) * 1000))
+            revealStart = nil
+        }
+        let power = ProcessInfo.processInfo
+        layout.overdrawScreens = power.isLowPowerModeEnabled || power.thermalState == .serious || power.thermalState == .critical ? 0.5 : 1
         DispatchQueue.main.async { [weak self] in self?.layout.invalidateLayout() }
     }
 
@@ -7079,7 +7104,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// (`requestRunAvatarPin`) and the list does the one pass at the end of its own layout
     /// (`HardenedCollectionView.onDidLayout`), in the same frame, before anything is drawn.
     func requestRunAvatarPin(from cell: MessageRowCell? = nil) {
-        if let cell, cell.hasRunSlot { chatHasRunAvatars = true }
+        if let cell, cell.needsScrollPlacement { chatHasRunAvatars = true }
         guard chatHasRunAvatars else { return }
         runAvatarPinNeeded = true
         // Inside the list's layout: its end runs the pass. Outside (a repaint, a scroll tick):
@@ -7127,6 +7152,8 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             run = []
         }
         for c in cells {
+            // Channel posts and outgoing rows also need this, even without an avatar.
+            c.pinPlainCheck(visibleTop: visibleTop, in: cv)
             guard let s = c.runSlot(in: cv) else { close(); continue }
             if let prev = run.last?.slot, prev.uid == s.uid, !prev.last, !s.first {
                 run.append((c, s))
@@ -7314,7 +7341,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // A moving sticker keeps moving, as in `bubbleSource`.
         let sticker = cell.stickerView, live = sticker?.liveCopy()
         if live != nil { sticker?.isHidden = true }
-        let copy = host.resizableSnapshotView(from: shown, afterScreenUpdates: live != nil, withCapInsets: .zero)
+        let copy = host.plainSnapshot(in: shown, updates: live != nil)
         if live != nil { sticker?.isHidden = false }
         guard let copy else { return nil }
         let card = UIView(frame: CGRect(origin: .zero, size: rect.size))
@@ -7608,7 +7635,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // A plain message's copy is bigger than its box (the name line is on it, 2026-12-25), so it
         // goes home by the same step from the box that it was lifted with.
         var step: CGVector?
-        if case .bubble(let b)? = rowModels[id]?.content, b.plain {
+        if rowModels[id]?.plain == true {
             let box = source.convert(source.bounds, to: nil)
             step = CGVector(dx: src.frame.minX - box.minX, dy: src.frame.minY - box.minY)
         }
@@ -7814,9 +7841,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             // ran `viewportIndexPaths()` every frame (an attributes object per live cell, a filter and
             // a sort, for `.first`). The layout's frames are stacked in order, so the same row is a
             // binary search with no allocation.
-            let top = layout.topItem(in: collectionView.bounds)
-                .flatMap { dataSource.itemIdentifier(for: IndexPath(item: $0, section: 0)) }
-            updateDatePill(topId: top)
+            updateScrollingDate()
         } else if !isNearNewest {
             // Owner audit 2026-10-06 chat #67: a programmatic landing (a jump to an old reply, a
             // restored place) inside the three-screen zone never asked for the next page until the
@@ -7998,6 +8023,35 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     // work a frame does not need: the day is formatted only when the top row changes, and the fade
     // is ONE pending timer that re-checks the last touch when it fires, instead of a timer cancelled
     // and re-armed 120 times a second.
+    private func hideParkedDate() {
+        lastDateId = nil
+        dateFadeWork?.cancel()
+        dateFadeWork = nil
+        datePill.layer.removeAllAnimations()
+        datePill.alpha = 0
+    }
+
+    private func updateScrollingDate() {
+        let plain = rowModels.values.first?.plain == true
+        var readable = collectionView.bounds
+        if plain {
+            let offset = collectionView.adjustedContentInset.top + 6
+            readable.origin.y += offset
+            readable.size.height = max(0, readable.height - offset)
+        }
+        guard let index = layout.topItem(in: readable) else {
+            if plain { hideParkedDate() }
+            return
+        }
+        let path = IndexPath(item: index, section: 0)
+        if plain, let cell = collectionView.cellForItem(at: path) as? MessageRowCell,
+           let midY = cell.inlineDateMidY(in: collectionView), midY > readable.minY {
+            hideParkedDate()
+            return
+        }
+        updateDatePill(topId: dataSource.itemIdentifier(for: path))
+    }
+
     private func updateDatePill(topId: String?) {
         guard didReveal, let topId else { return }
         if topId != lastDateId {
@@ -8669,16 +8723,36 @@ final class MessageLayout: UICollectionViewLayout {
     // each hosted bubble builds its SwiftUI at the moment it enters the viewport â€” bubbles pop in one at a
     // time behind the moving sheet, which reads as independent elements instead of one surface. Gated
     // until after the first reveal so the carefully-tuned instant open never pays the extra cells.
-    var overdrawEnabled = false
+    var overdrawScreens: CGFloat = 0
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
-        let overdraw = overdrawEnabled ? (collectionView?.bounds.height ?? 0) : 0
+        let overdraw = overdrawScreens * (collectionView?.bounds.height ?? 0)
         let expanded = rect.insetBy(dx: 0, dy: -overdraw)
+        let range = Self.verticalRange(frames, in: expanded)
         var result: [UICollectionViewLayoutAttributes] = []
-        for i in frames.indices where frames[i].intersects(expanded) {
+        result.reserveCapacity(range.count)
+        for i in range where frames[i].intersects(expanded) {
             result.append(attributes(for: i))
         }
         return result
+    }
+
+    // Layout stacks rows monotonically. Search the two edges, including during
+    // animated restacks. The final intersection also handles horizontal clipping.
+    static func verticalRange(_ frames: [CGRect], in rect: CGRect) -> Range<Int> {
+        guard !rect.isNull else { return 0..<0 }
+        var lo = 0, hi = frames.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if frames[mid].maxY < rect.minY { lo = mid + 1 } else { hi = mid }
+        }
+        let first = lo
+        hi = frames.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if frames[mid].minY <= rect.maxY { lo = mid + 1 } else { hi = mid }
+        }
+        return first..<lo
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {

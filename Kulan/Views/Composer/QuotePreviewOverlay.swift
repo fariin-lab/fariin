@@ -385,6 +385,7 @@ final class QuotePreviewOverlay: UIView {
             searchTerm: "",
             nameFor: { _ in name }, avatarFor: { _ in nil },
             resolveOriginal: { _ in nil })
+        ctx.plain = WallpaperStore.shared.isPlain(content.hostCid)
         ctx.quoteFixed = content.card
         ctx.channelVerifiedFor = content.verifiedFor
         guard var model = MessageRowModelBuilder.model(
@@ -415,7 +416,8 @@ final class QuotePreviewOverlay: UIView {
         rowHeight = plan.height
         // The row's own leading margin hangs off the scroll's left edge, so the bubble starts at the
         // card's inner padding; its trailing margin and lane run under the eye (empty there).
-        row.frame = CGRect(x: -BubbleMetrics.rowMargin, y: 0, width: rowWidth, height: plan.height)
+        let margin = ctx.plain ? PlainMetrics.margin : BubbleMetrics.rowMargin
+        row.frame = CGRect(x: -margin, y: 0, width: rowWidth, height: plan.height)
         row.configure(model, plan: plan, cid: content.hostCid)
         row.setOnScreen(true)
         scroll.contentSize = CGSize(width: previewWidth, height: plan.height)
@@ -437,7 +439,9 @@ final class QuotePreviewOverlay: UIView {
         // cap is the row's column less `wideLane`, so the row is made just wide enough for that cap
         // to land on the bubble's width (`rebuildRow` hangs its margins off both edges).
         let bubbleW = max(1, previewW - M.eye - M.eyeGap)
-        let wantRowW = bubbleW + BubbleMetrics.rowMargin * 2 + M.wideLane
+        let wantRowW = WallpaperStore.shared.isPlain(content.hostCid)
+            ? bubbleW + 2 * PlainMetrics.margin
+            : bubbleW + BubbleMetrics.rowMargin * 2 + M.wideLane
         previewWidth = previewW
         if wantRowW != rowWidth {
             rowWidth = wantRowW

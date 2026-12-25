@@ -64,6 +64,22 @@ final class VoicePlayDiscControl: UIView {
     /// the identical screenshot twice in one day because of it. On a genuinely flat bubble — no
     /// wallpaper, Reduce Transparency, or any note I sent, a solid chat colour — a blur samples a
     /// flat colour and resolves to very nearly that colour, so those keep the solid fill.
+    var usesGlass = false {
+        didSet {
+            guard oldValue != usesGlass else { return }
+            if usesGlass {
+                let effect = UIGlassEffect(style: .regular)
+                effect.tintColor = BubblePalette.accent.withAlphaComponent(0.85)
+                blur.effect = effect
+                blur.cornerConfiguration = .capsule()
+            } else {
+                blur.effect = UIBlurEffect(style: Theme.receivedBlurStyle)
+            }
+            blur.clipsToBounds = !usesGlass
+            spinner.color = usesGlass ? .systemBackground : nil
+            updateGlyph()
+        }
+    }
     var usesBlur: Bool = false {
         didSet {
             guard usesBlur != oldValue else { return }
@@ -228,7 +244,7 @@ final class VoicePlayDiscControl: UIView {
         // not reliably this view's. It used to be weighed inside `draw`, where the view's traits are
         // current for free — that free-ness is gone with the glyph, so ask explicitly.
         let resolved = discTint.resolvedColor(with: traitCollection)
-        glyph.tintColor = usesBlur ? discTint : Self.contrasting(with: resolved)
+        glyph.tintColor = usesGlass ? .systemBackground : (usesBlur ? discTint : Self.contrasting(with: resolved))
     }
 
     @objc private func tapped() { onTap() }

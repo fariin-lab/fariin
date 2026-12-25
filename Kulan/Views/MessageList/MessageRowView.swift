@@ -193,7 +193,7 @@ final class ReactionChipView: UIView {
     /// `.label` is white) is the bright hoop around the pill in his screenshot. Selected is now the
     /// heavier of the two fills on each side, which is their rule and one less thing on screen.
     func configure(_ attr: NSAttributedString, mine: Bool, onMyBubble: Bool, faces: [ReactionFace],
-                   freeform: Bool = false) {
+                   freeform: Bool = false, glass: Bool = false) {
         endRoll()
         label.attributedText = attr
         // A custom reaction: the text leaves its room, and this view draws it there.
@@ -214,7 +214,10 @@ final class ReactionChipView: UIView {
             customView.clear()
         }
         isFreeform = freeform
-        if freeform {
+        PlainGlass.set(glass ? (mine ? .selected : .neutral) : nil, on: self)
+        if glass {
+            backgroundColor = .clear
+        } else if freeform {
             // Under a picture, on the wallpaper: the time capsule's own dark glass, so it reads on
             // any background; heavier when it is mine, as on a bubble.
             backgroundColor = UIColor.black.withAlphaComponent(mine ? 0.5 : 0.35)
@@ -745,6 +748,8 @@ final class CallBubbleView: UIView {
     private let icon = UIImageView()
     private let status = UILabel()
     private let detail = UILabel()
+    private let caller = UILabel()
+    private let time = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -759,10 +764,25 @@ final class CallBubbleView: UIView {
         detail.lineBreakMode = .byTruncatingTail
         addSubview(status)
         addSubview(detail)
+        caller.lineBreakMode = .byTruncatingTail
+        time.textColor = BubblePalette.receivedMeta
+        addSubview(caller)
+        addSubview(time)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ plan: CallPlan, dark: Bool) {
+    func configure(_ plan: CallPlan, row: CallRow, dark: Bool) {
+        caller.isHidden = plan.headerName == nil
+        time.isHidden = plan.headerTime == nil
+        if let name = plan.headerName, let stamp = plan.headerTime {
+            caller.text = row.callerName
+            caller.font = BubbleMetrics.senderNameFont
+            caller.textColor = BubblePalette.senderColor(row.callerKey)
+            caller.frame = name.offsetBy(dx: -plan.bubble.minX, dy: -plan.bubble.minY)
+            time.text = row.headerTime
+            time.font = BubbleMetrics.metaFont
+            time.frame = stamp.offsetBy(dx: -plan.bubble.minX, dy: -plan.bubble.minY)
+        }
         let size = plan.bubble.size
         // ⛔ APPLE'S CONTINUOUS CORNER — owner, 2026-09-16: "message bubble corners, call bubble
         // corners, voice message bubble corners ... use apple rounded corners looks smooth". See
@@ -773,13 +793,16 @@ final class CallBubbleView: UIView {
         CATransaction.setDisableActions(true)
         rim.frame = CGRect(origin: .zero, size: size)
         rim.shape.path = path.cgPath
-        rim.shape.strokeColor = plan.rim ? BubblePalette.rim(dark, over: plan.fill).cgColor : UIColor.clear.cgColor
+        rim.shape.strokeColor = plan.rim
+            ? (plan.plain ? PlainMetrics.cardStroke.resolvedColor(with: traitCollection)
+                          : BubblePalette.rim(dark, over: plan.fill)).cgColor : UIColor.clear.cgColor
         CATransaction.commit()
         bringSubviewToFront(rim)
 
         disc.frame = plan.disc
         disc.layer.cornerRadius = plan.disc.height / 2
-        disc.backgroundColor = plan.discColor
+        disc.backgroundColor = plan.plain ? .clear : plan.discColor
+        PlainGlass.set(plan.plain ? .neutral : nil, on: disc)
         icon.frame = plan.disc
         icon.image = UIImage(systemName: plan.symbol,
                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
@@ -1219,7 +1242,7 @@ final class MessageRowView: UIView {
             }()
             v.isHidden = false
             v.frame = c.bubble
-            v.configure(c, dark: dark)
+            if case .call(let row) = m.content { v.configure(c, row: row, dark: dark) }
             // The caller's face in a group (2026-10-20), after hideBubbleChrome hid it.
             if let rect = c.avatar, case .call(let row) = m.content, let name = row.callerName {
                 let a = avatarView ?? {
@@ -1372,6 +1395,15 @@ final class MessageRowView: UIView {
         v.alpha = 1
     }
 
+    func pinPlainCheck(visibleTop: CGFloat) {
+        guard let p = plan, let rect = p.checkbox, let box = checkbox,
+              model?.plain == true, model?.selecting == true else { return }
+        let top = MessageRowLayout.pinnedCheckTop(rect.minY, visibleTop: visibleTop, height: p.height)
+        if abs(box.frame.minY - top) > 0.25 {
+            UIView.performWithoutAnimation { box.center.y = top + rect.height / 2 }
+        }
+    }
+
     /// How far the row's picture sits to the right at this moment, mid-slide included. Read before
     /// `apply` so a slide starts from what is on screen, and an X during the way in turns round
     /// without a jump.
@@ -1428,8 +1460,9 @@ final class MessageRowView: UIView {
             let s = CABasicAnimation(keyPath: "transform.translation.x")
             s.duration = duration
             s.timingFunction = curve
-            s.fromValue = entering ? -MessageRowLayout.selectionShift : 0
-            s.toValue = entering ? 0 : -MessageRowLayout.selectionShift
+            let travel = MessageRowLayout.selectionShift + (model?.plain == true ? 6 : 0)
+            s.fromValue = entering ? -travel : 0
+            s.toValue = entering ? 0 : -travel
             slide = s
         }
         if entering {
@@ -1591,7 +1624,9 @@ final class MessageRowView: UIView {
         rim.frame = local
         rim.shape.path = path.cgPath
         // The hairline rim is incoming-on-a-wallpaper only; an outgoing bubble never wears one.
-        rim.shape.strokeColor = b.rim ? BubblePalette.rim(dark, over: b.fill).cgColor : UIColor.clear.cgColor
+        rim.shape.strokeColor = b.rim
+            ? (b.plainColumn != nil ? PlainMetrics.cardStroke.resolvedColor(with: traitCollection)
+                                    : BubblePalette.rim(dark, over: b.fill)).cgColor : UIColor.clear.cgColor
         // The jump-to flash uses the bubble's OWN shape and cluster corners, so it covers exactly
         // the bubble with no generic-rounded-rect overhang.
         highlight.frame = local
@@ -1615,11 +1650,13 @@ final class MessageRowView: UIView {
         let metaInk = onPage ? b.metaColor.resolvedColor(with: traitCollection) : b.metaColor
         metaLabel.attributedText = BubbleText.meta(metaChrome(m), isMe: isMe(m), color: metaInk,
                                                    solidTicks: b.mediaPlan?.metaCapsule != nil
-                                                       || b.albumPlan?.metaCapsule != nil)
+                                                       || b.albumPlan?.metaCapsule != nil,
+                                                   plainHeader: b.plainColumn != nil && b.senderName != nil)
         // Theirs SPINS while a message is in flight (`isAnimated: true` on the sending indicator,
         // a full turn a second, repeating). A still clock reads as a stuck message.
         setSendingSpin(metaChrome(m).tick == .sending, over: b)
         setExpiryTimer(metaChrome(m).expiresAt, bornAt: metaChrome(m).bornAt, over: b)
+        metaLabel.lineBreakMode = b.plainColumn != nil && b.senderName != nil ? .byTruncatingHead : .byClipping
         metaLabel.frame = b.meta
         metaLabel.isHidden = b.meta == .zero
         applyInk(b, model: m)
@@ -1655,7 +1692,7 @@ final class MessageRowView: UIView {
         }()
         v.isHidden = false
         v.frame = rect
-        v.set(attr, faces: b.quoteBarFaces, icon: b.quoteBarIcon, people: b.quoteBarPeople)
+        v.set(attr, faces: b.quoteBarFaces, icon: b.quoteBarIcon, people: b.quoteBarPeople, plain: b.plainColumn != nil)
         bubbleBox.bringSubviewToFront(v)
     }
 
@@ -1693,7 +1730,16 @@ final class MessageRowView: UIView {
             v.addSubview(icon)
             addSubview(v); shareButton = v; return v
         }()
-        let r = CGRect(x: b.bubble.maxX + 8, y: b.bubble.maxY - 32, width: 32, height: 32)
+        let plain = b.plainColumn != nil
+        PlainGlass.set(plain ? .neutral : nil, on: v)
+        v.backgroundColor = plain ? .clear : UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.12) : UIColor(white: 0, alpha: 0.08) }
+        let edge = b.plainColumn?.maxX ?? b.bubble.maxX
+        let bottom = b.plainColumn?.maxY ?? b.bubble.maxY
+        let side: CGFloat = plain ? 30 : 32
+        let r = CGRect(x: edge + 8, y: bottom - side, width: side, height: side)
+        v.layer.cornerRadius = side / 2
+        v.subviews.compactMap { $0 as? UIImageView }.first?.frame = CGRect(origin: .zero, size: r.size)
         // ⛔ IN PLACE WHEN IT FIRST SHOWS (owner 2026-10-29: on a post just sent the button sat
         // inside the bubble, by the time). It appears when the send lands, inside the row's own
         // layout animation, so a new or hidden button flew in from its old frame (0,0 for a new
@@ -1735,7 +1781,7 @@ final class MessageRowView: UIView {
         // have four different radii (a cluster squares off the side that continues), so a rounded
         // rect mask would round the two corners the shape deliberately keeps sharp.
         v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
-        v.configure(media, plan: plan, cid: cid)
+        v.configure(media, plan: plan, cid: cid, glass: m.plain)
 
         registerFlightRects(b, model: m)
     }
@@ -1803,7 +1849,7 @@ final class MessageRowView: UIView {
         v.isHidden = false
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
         v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
-        v.configure(a, plan: plan, cid: cid)
+        v.configure(a, plan: plan, cid: cid, glass: m.plain)
     }
 
     private func applyFile(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
@@ -1824,7 +1870,7 @@ final class MessageRowView: UIView {
             }()
             mv.isHidden = false
             mv.frame = CGRect(origin: .zero, size: b.bubble.size)
-            mv.configure(f, plan: mp, tint: b.textColor, cid: cid)
+            mv.configure(f, plan: mp, tint: b.textColor, cid: cid, glass: m.plain)
             return
         }
         musicView?.isHidden = true
@@ -1834,7 +1880,7 @@ final class MessageRowView: UIView {
         }()
         v.isHidden = false
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
-        v.configure(f, plan: plan, tint: b.textColor, cid: cid)
+        v.configure(f, plan: plan, tint: b.textColor, cid: cid, plain: row.plain)
     }
 
     private func applyLocation(_ b: BubblePlan, model m: MessageRowModel, dark: Bool) {
@@ -1849,8 +1895,8 @@ final class MessageRowView: UIView {
         }()
         v.isHidden = false
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
-        v.layer.mask = bubbleMask(b, reusing: v.layer.mask)      // the map is flush to the corners, so it wears them
-        v.configure(l, plan: plan, tint: b.textColor, dark: dark)
+        v.layer.mask = row.boxless ? nil : bubbleMask(b, reusing: v.layer.mask)
+        v.configure(l, plan: plan, tint: b.textColor, dark: dark, glass: m.plain, flat: row.boxless)
     }
 
     private func applyContact(_ b: BubblePlan, model m: MessageRowModel) {
@@ -1864,7 +1910,7 @@ final class MessageRowView: UIView {
         }()
         v.isHidden = false
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
-        v.configure(c, plan: plan, tint: b.textColor)
+        v.configure(c, plan: plan, tint: b.textColor, flat: row.boxless)
     }
 
     /// A channel article's card (2026-12-01): flush to the bubble's edges, so it wears its corners,
@@ -1892,14 +1938,16 @@ final class MessageRowView: UIView {
             v.layer.mask = nil
             v.layer.cornerRadius = 14
             v.layer.cornerCurve = .continuous
-            v.configure(a, plan: plan, cid: cid)
+            v.configure(a, plan: plan, cid: cid, glass: m.plain)
             return
         }
         articleView?.layer.cornerRadius = 0
         // The reaction pills and the Replies bar sit on the hero colour too: they draw in the
         // system's label colours, so they take the look that reads on it (light words on a dark
         // hero, dark words on a light one), whatever the app's own appearance.
-        bubbleBox.overrideUserInterfaceStyle = ArticleCardLook.inkIsDark(on: plan.heroColor) ? .light : .dark
+        // In Plain the footer is on the page outside the hero.
+        bubbleBox.overrideUserInterfaceStyle = row.plain ? .unspecified
+            : (ArticleCardLook.inkIsDark(on: plan.heroColor) ? .light : .dark)
         let v = articleView ?? {
             let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
         }()
@@ -1908,7 +1956,7 @@ final class MessageRowView: UIView {
         bubbleBox.insertSubview(v, aboveSubview: fill)
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
         v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
-        v.configure(a, plan: plan, cid: cid)
+        v.configure(a, plan: plan, cid: cid, glass: m.plain)
     }
 
     /// A quoted sentence's white box (owner 2026-12-01, SPEC 11.7), at its frame in the bubble.
@@ -2010,7 +2058,7 @@ final class MessageRowView: UIView {
         // ⚠️ `isWallpaperBlur`, never `== .material`: that exact comparison is what made the disc
         // fall back to a flat colour the day the slice was restored. See the note on the helper.
         v2.configure(v, plan: plan, tint: b.textColor,
-                     onMaterial: row.fill.isWallpaperBlur, cid: cid)
+                     onMaterial: row.fill.isWallpaperBlur, cid: cid, glass: m.plain)
     }
 
     private func applyLinkPreview(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
@@ -2038,7 +2086,7 @@ final class MessageRowView: UIView {
             bubbleBox.insertSubview(v, aboveSubview: over)
         }
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
-        v.configure(card, plan: plan, tint: b.textColor, cid: cid, rowId: m.id)
+        v.configure(card, plan: plan, tint: b.textColor, cid: cid, rowId: m.id, glass: m.plain)
     }
 
     private func applyStoryReply(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
@@ -2427,7 +2475,7 @@ final class MessageRowView: UIView {
             v.configure(b.reactionAttrs[i], mine: b.reactionMine[i],
                         onMyBubble: b.reactionsOnMyBubble,
                         faces: i < b.reactionFaces.count ? b.reactionFaces[i] : [],
-                        freeform: b.reactionsFreeform)
+                        freeform: b.reactionsFreeform, glass: b.glassReactions)
             // Half of a picture's pill lies ON the picture, and the picture view can be created after
             // the pill in a recycled cell, which would draw it over the pill's top half.
             bubbleBox.bringSubviewToFront(v)
@@ -3369,8 +3417,8 @@ final class MessageRowView: UIView {
     }
 
     func hitsCheckbox(_ point: CGPoint) -> Bool {
-        guard let rect = plan?.checkbox else { return false }
-        return rect.insetBy(dx: -12, dy: -12).contains(point)
+        guard let p = plan, p.checkbox != nil, let box = checkbox else { return false }
+        return box.frame.offsetBy(dx: p.selectionShift, dy: 0).insetBy(dx: -12, dy: -12).contains(point)
     }
 
     func hitsAvatar(_ point: CGPoint) -> Bool {
@@ -3523,7 +3571,7 @@ final class MessageRowView: UIView {
         guard let m = model, m.plain, let p = plan else { return nil }
         switch p.body {
         case .notice: return nil
-        case .call(let c): return max(p.contentTop, c.bubble.minY - 4)
+        case .call(let c): return max(p.contentTop, (c.headerName?.minY ?? c.bubble.minY) - 4)
         case .bubble(let b):
             if let top = b.plainReply?.frame.minY ?? b.senderName?.minY {
                 return max(p.contentTop, top - PlainMetrics.bandOverName)
@@ -3537,21 +3585,58 @@ final class MessageRowView: UIView {
 
     /// What a long press lifts of a plain message, in row coordinates: the name line and the message,
     /// with a little air round them, clear of the photo. Nil = the bubble itself, as ever.
+    var liftsOutline: Bool {
+        guard let m = model, m.plain else { return false }
+        switch m.content {
+        case .call(let call): return !call.mine
+        case .bubble(let row): return row.plain && !row.boxless && row.rim
+        case .notice: return false
+        }
+    }
+
     var plainLiftRect: CGRect? {
-        guard let m = model, case .bubble(let row) = m.content, row.plain,
-              let p = plan, case .bubble(let b) = p.body else { return nil }
-        // The words' box has its own air; a picture or a card has none.
-        let bare = b.mediaPlan != nil || b.albumPlan != nil || !row.boxless
-        var r = bare ? b.bubble.insetBy(dx: -8, dy: -8) : b.bubble
-        if b.meta != .zero { r = r.union(b.meta.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).insetBy(dx: -10, dy: 0)) }
-        for part in [b.senderName, b.verifiedMark, b.roleChip, b.forwarded].compactMap({ $0 }) {
-            r = r.union(part.insetBy(dx: -10, dy: -6))
+        guard let m = model, m.plain, let p = plan else { return nil }
+        let edge = 1 + 2 * BubbleMetrics.hairline
+        if case .call(let c) = p.body, liftsOutline {
+            return c.bubble.insetBy(dx: -edge, dy: -edge)
+        }
+        guard case .bubble(let row) = m.content, row.plain, case .bubble(let b) = p.body else { return nil }
+        if liftsOutline { return b.bubble.insetBy(dx: -edge, dy: -edge) }
+
+        func line(_ rect: CGRect) -> CGRect {
+            rect.insetBy(dx: -11, dy: -6).offsetBy(dx: 0, dy: -BubbleMetrics.hairline)
+        }
+        var r: CGRect
+        if case .text = row.body, !b.text.isEmpty, b.linkPlan == nil, b.articlePlan == nil,
+           b.articleBox == nil, b.picture == nil, b.storyReplyPlan == nil {
+            r = line(b.text.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY))
+        } else {
+            r = b.bubble.insetBy(dx: -11, dy: -11)
+        }
+        for part in [b.senderName, b.verifiedMark, b.roleChip, b.forwardedIcon, b.forwarded].compactMap({ $0 }) {
+            r = r.union(line(part))
+        }
+        if !b.meta.isEmpty {
+            let time = b.meta.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY)
+            // A wrapped signature needs its own line. An inline time only extends the width.
+            if let name = b.senderName, time.minY >= name.maxY {
+                r = r.union(line(time))
+            } else {
+                r = r.union(CGRect(x: time.minX - 11, y: r.minY, width: time.width + 22, height: r.height))
+            }
         }
         for chip in b.reactions { r = r.union(chip) }
-        // Never over the photo beside it: that stays where it is.
-        let left = row.sender?.nameOnly == false ? PlainMetrics.textX - 8 : 4
-        if r.minX < left { r = CGRect(x: left, y: r.minY, width: r.maxX - left, height: r.height) }
+        if let bar = b.quoteBar { r = r.union(bar.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY)) }
         return r
+    }
+
+    /// The preview padding can extend over the edge of a parked avatar or a side control.
+    func plainSnapshot(in rect: CGRect, updates: Bool) -> UIView? {
+        let excluded: [UIView?] = [avatarView, shareButton, plainReplyView]
+        let hidden = excluded.compactMap { $0 }.filter { !$0.isHidden && $0.convert($0.bounds, to: self).intersects(rect) }
+        hidden.forEach { $0.isHidden = true }
+        defer { hidden.forEach { $0.isHidden = false } }
+        return resizableSnapshotView(from: rect, afterScreenUpdates: updates || !hidden.isEmpty, withCapInsets: .zero)
     }
 
     func prepareForReuse() {
@@ -3629,7 +3714,8 @@ private extension BubbleText {
     static func meta(b: BubblePlan, m: MessageRowModel) -> NSAttributedString {
         guard case .bubble(let row) = m.content else { return NSAttributedString() }
         return meta(row.meta, isMe: row.isMe, color: b.metaColor,
-                    solidTicks: b.mediaPlan?.metaCapsule != nil || b.albumPlan?.metaCapsule != nil)
+                    solidTicks: b.mediaPlan?.metaCapsule != nil || b.albumPlan?.metaCapsule != nil,
+                    plainHeader: b.plainColumn != nil && b.senderName != nil)
     }
 }
 
