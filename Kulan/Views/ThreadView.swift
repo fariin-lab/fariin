@@ -12548,8 +12548,30 @@ struct ThreadView: View {
         return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
     }
 
-    // "Unread Messages" divider (our design) — a thin accent line + label.
-    private var unreadDivider: some View {
+    @ViewBuilder private var unreadDivider: some View {
+        if chatIsPlain {
+            let title = Text("Unread Messages").font(.system(size: PlainMetrics.unreadFontSize))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: PlainMetrics.unreadGap) {
+                    Image(uiImage: UnreadTrail.left).renderingMode(.template).accessibilityHidden(true)
+                    title
+                    Image(uiImage: UnreadTrail.right).renderingMode(.template).accessibilityHidden(true)
+                }
+                .fixedSize()
+                .environment(\.layoutDirection, .leftToRight)
+                title.lineLimit(1)
+            }
+            .foregroundStyle(Color(uiColor: .secondaryLabel))
+            .frame(maxWidth: .infinity)
+            .frame(height: PlainMetrics.unreadHeight)
+            .padding(.top, PlainMetrics.unreadTop)
+            .padding(.bottom, PlainMetrics.unreadBottom)
+        } else {
+            bubbleUnreadDivider
+        }
+    }
+
+    private var bubbleUnreadDivider: some View {
         HStack(spacing: 8) {
             Rectangle().fill(Color.fariinAction.opacity(0.3)).frame(height: 1)
             Text("Unread Messages").font(.caption.weight(.semibold))

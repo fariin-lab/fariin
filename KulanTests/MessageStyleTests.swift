@@ -48,7 +48,8 @@ final class MessageStyleTests: XCTestCase {
                 XCTAssertLessThanOrEqual(words.maxX, w - PlainMetrics.margin + 1, "words run off, width \(w)")
                 XCTAssertGreaterThanOrEqual(p.height, words.maxY - 0.5, "row cuts the words")
                 let photo = try XCTUnwrap(b.avatar)
-                XCTAssertLessThan(photo.maxX, name.minX)
+                XCTAssertEqual(photo.size, CGSize(width: 40, height: 40))
+                XCTAssertEqual(name.minX - photo.maxX, 10, accuracy: 0.5)
                 XCTAssertGreaterThanOrEqual(p.height, photo.maxY - 0.5, "row cuts the photo")
             }
         }
@@ -123,9 +124,24 @@ final class MessageStyleTests: XCTestCase {
 
     func testBubblesAreLeftAlone() throws {
         let (_, b) = try plan(row(text("Hi"), plain: false), 393)
+        XCTAssertEqual(try XCTUnwrap(b.avatar).size, CGSize(width: 34, height: 34))
         XCTAssertNil(b.plainReply)
         XCTAssertGreaterThan(b.meta.width, 0)
         XCTAssertGreaterThan(b.meta.minY, 0, "the time stays inside the bubble")
+    }
+
+    func testPinnedAvatarKeepsItsSizeAcrossRowsAndStyleChanges() throws {
+        let view = MessageRowView(frame: CGRect(x: 0, y: 0, width: 393, height: 200))
+        for (plain, first) in [(true, true), (true, false), (false, true), (true, true)] {
+            let m = row(text("Hello"), first: first, plain: plain)
+            let (p, _) = try plan(m, 393)
+            view.apply(m, plan: p, cid: "test")
+            view.placeRunAvatar(minY: 12)
+            let avatar = try XCTUnwrap(view.subviews.compactMap { $0 as? RowAvatarView }.first { !$0.isHidden })
+            let side: CGFloat = plain ? 40 : 34
+            XCTAssertEqual(avatar.bounds.size, CGSize(width: side, height: side))
+            XCTAssertEqual(avatar.frame.minY, 12, accuracy: 0.5)
+        }
     }
 
     func testStyleIsKeptAndDecidesTheChat() {
@@ -163,6 +179,85 @@ final class MessageStyleTests: XCTestCase {
         }
         m.content = .bubble(b)
         return m
+    }
+
+    func testPlainUnreadMarkerUsesRegularTextAndMirroredTrails() throws {
+        for width in widths {
+            var m = row(text("Hi"))
+            let old = MessageRowLayout.plan(m, width: width)
+            m.showsUnreadDivider = true
+            let current = MessageRowLayout.plan(m, width: width)
+            let d = try XCTUnwrap(current.divider)
+            XCTAssertEqual(current.contentTop - old.contentTop, 36, accuracy: 0.01)
+            let font = try XCTUnwrap(d.attr.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+            XCTAssertEqual(font, UIFont.systemFont(ofSize: 13))
+            XCTAssertTrue(d.chevrons)
+            XCTAssertEqual(d.label.midX, width / 2, accuracy: 0.01)
+            XCTAssertEqual(d.label.midY, 18.5, accuracy: 0.01)
+            XCTAssertEqual(d.leftLine.size, CGSize(width: 44, height: 8))
+            XCTAssertEqual(d.leftLine.midY, d.label.midY, accuracy: 0.01)
+            XCTAssertEqual(d.label.minX - d.leftLine.maxX, 14, accuracy: 0.01)
+            XCTAssertEqual(d.rightLine.minX - d.label.maxX, 14, accuracy: 0.01)
+            m.plain = false
+            XCTAssertFalse(try XCTUnwrap(MessageRowLayout.plan(m, width: width).divider).chevrons)
+        }
+    }
+
+    func testPlainChannelHeaderAndQuoteStayOnThePage() throws {
+        var card = BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://news",
+                                          title: "News", desc: "Quoted text", host: "News",
+                                          imageUrl: "https://example.org/photo.jpg", imageEnc: nil)
+        card.imageUrls = ["https://example.org/photo.jpg", "https://example.org/second.jpg"]
+        let body = BubbleBody.text(.init(text: "My post", searchTerm: "", mentionTokens: [], linkPreview: card))
+        let m = try post(body)
+        for width in widths {
+            let (_, b) = try plan(m, width)
+            let name = try XCTUnwrap(b.senderName)
+            XCTAssertEqual(name.midY, b.bubble.minY + b.meta.midY, accuracy: 0.5)
+            XCTAssertGreaterThan(b.bubble.minX + b.meta.minX, name.maxX)
+            let link = try XCTUnwrap(b.linkPlan)
+            XCTAssertTrue(link.flatQuote)
+            XCTAssertEqual(try XCTUnwrap(link.avatar).minX, 0)
+            XCTAssertEqual(link.heroTiles.count, 2)
+            XCTAssertEqual(try XCTUnwrap(link.heroTiles.first).minX, 0)
+            XCTAssertEqual(try XCTUnwrap(link.heroTiles.last).maxX, link.card.width, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(link.hero).width, link.card.width, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(link.hero).maxY, link.card.height, accuracy: 0.5)
+            let (_, classic) = try plan(row(body, plain: false), width)
+            let original = try XCTUnwrap(classic.linkPlan)
+            XCTAssertFalse(original.flatQuote)
+            XCTAssertEqual(try XCTUnwrap(original.avatar).minX, 10)
+        }
+        guard case .bubble(let row) = m.content else { XCTFail(); return }
+        let line = BubbleText.meta(row.meta, isMe: false, color: .secondaryLabel, plainHeader: true)
+        let iconIndex = (line.string as NSString).range(of: "\u{FFFC}").location
+        XCTAssertNotEqual(iconIndex, NSNotFound)
+        guard iconIndex != NSNotFound else { return }
+        XCTAssertTrue(line.string.hasPrefix(row.meta.timeText))
+        XCTAssertTrue(line.string.hasSuffix(BubbleText.compactViews(12_345)))
+        let icon = try XCTUnwrap(line.attribute(.attachment, at: iconIndex, effectiveRange: nil) as? NSTextAttachment)
+        XCTAssertEqual(icon.bounds.width - icon.bounds.height, 4, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(icon.bounds.maxY, BubbleMetrics.metaFont.ascender + 0.01)
+        XCTAssertGreaterThanOrEqual(icon.bounds.minY, BubbleMetrics.metaFont.descender - 0.01)
+    }
+
+    func testSignedPlainChannelKeepsMetadataBesideNameAndPastedLinksKeepTheirCard() throws {
+        var card = BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://example",
+                                          title: "News", desc: "News", host: "News",
+                                          imageUrl: nil, imageEnc: nil)
+        card.postLink = true
+        var m = try post(.text(.init(text: "Post", searchTerm: "", mentionTokens: [], linkPreview: card)))
+        guard case .bubble(var b) = m.content else { XCTFail(); return }
+        b.meta.signature = String(repeating: "W", count: 32)
+        m.content = .bubble(b)
+        for width in widths {
+            let (_, p) = try plan(m, width)
+            let name = try XCTUnwrap(p.senderName)
+            let column = try XCTUnwrap(p.plainColumn)
+            XCTAssertEqual(name.midY, p.bubble.minY + p.meta.midY, accuracy: 0.5)
+            XCTAssertLessThanOrEqual(p.meta.maxX + p.bubble.minX, column.maxX + 0.5)
+            XCTAssertFalse(try XCTUnwrap(p.linkPlan).flatQuote)
+        }
     }
 
     func testChannelColumnAndWrappedFooterStayInsideThePage() throws {
@@ -277,7 +372,7 @@ final class MessageStyleTests: XCTestCase {
         guard case .call(let short) = MessageRowLayout.plan(m, width: 320).body else { XCTFail(); return }
         XCTAssertEqual(short.detailAttr.length, 0)
         XCTAssertLessThan(try XCTUnwrap(short.headerName).maxY, short.bubble.minY)
-        XCTAssertEqual(try XCTUnwrap(short.avatar).width, 34)
+        XCTAssertEqual(try XCTUnwrap(short.avatar).size, CGSize(width: 40, height: 40))
         XCTAssertGreaterThan(short.disc.minX, short.status.maxX)
         call.cardDetail = "1:23"
         m.content = .call(call)
@@ -317,9 +412,10 @@ final class MessageStyleTests: XCTestCase {
         let incoming = MessageRowLayout.plan(m, width: 375)
         XCTAssertEqual(try XCTUnwrap(incoming.checkbox).minX + incoming.selectionShift, 14)
         XCTAssertEqual(incoming.selectionShift, 42)
-        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: -40, height: 700), 12)
-        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: 100, height: 700), 103)
-        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: 700, height: 700), 668)
+        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: -40, height: 700, avatarSize: 40), 12)
+        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: 100, height: 700, avatarSize: 40), 106)
+        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: 700, height: 700, avatarSize: 40), 668)
+        XCTAssertEqual(MessageRowLayout.pinnedCheckTop(12, visibleTop: 100, height: 700, avatarSize: 34), 103)
         guard case .bubble(var sent) = m.content else { XCTFail(); return }
         sent.isMe = true
         sent.plain = false
@@ -428,6 +524,51 @@ final class MessageStyleTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testStyleSweepCoversTheFullPreviewInEitherDirection() {
+        for width in widths {
+            let size = CGSize(width: width, height: 148)
+            for rtl in [false, true] {
+                for style in MessageStyle.allCases {
+                    let card = MessageStylePicker.indicatorFrame(for: style, width: width - 32, rtl: rtl)
+                        .offsetBy(dx: 16, dy: 0)
+                    let sweep = StyleSweep(size: size, card: card)
+                    let x = sweep.center.x * width
+                    let y = sweep.center.y * size.height
+                    XCTAssertEqual(x, card.midX, accuracy: 0.01)
+                    XCTAssertGreaterThan(y, size.height)
+                    XCTAssertLessThan(sweep.radii(at: 0).outer, y - size.height)
+                    var previous: CGFloat = 0
+                    for step in 0...60 {
+                        let r = sweep.radii(at: CGFloat(step) / 60)
+                        XCTAssertGreaterThanOrEqual(r.inner, 0)
+                        XCTAssertLessThan(r.inner, r.outer)
+                        XCTAssertGreaterThanOrEqual(r.outer, previous)
+                        previous = r.outer
+                    }
+                    let end = sweep.radii(at: 1).inner
+                    XCTAssertGreaterThanOrEqual(end + 0.01, hypot(x, y))
+                    XCTAssertGreaterThanOrEqual(end + 0.01, hypot(width - x, y))
+                }
+            }
+        }
+    }
+
+    func testRapidStyleReversalsKeepTheMaskButReplaceTheCompletion() {
+        let start = StyleSweep.Run(style: .bubbles, plain: false, continuing: nil)
+        let reverse = StyleSweep.Run(style: .plain, plain: true, continuing: start)
+        XCTAssertTrue(reverse.targetPlain)
+        XCTAssertFalse(reverse.revealsPlain)
+        XCTAssertEqual(reverse.origin, .bubbles)
+        XCTAssertNotEqual(start.id, reverse.id)
+        let again = StyleSweep.Run(style: .auto, plain: false, continuing: reverse)
+        XCTAssertEqual(again.origin, .bubbles)
+        XCTAssertFalse(again.targetPlain)
+        XCTAssertNotEqual(again.id, reverse.id)
+        let fresh = StyleSweep.Run(style: .plain, plain: true, continuing: nil)
+        XCTAssertTrue(fresh.revealsPlain)
+        XCTAssertEqual(fresh.origin, .plain)
     }
 
     func testGlassDoesNotAccumulateOrSurviveReuse() {

@@ -72,48 +72,35 @@ final class PlainReplyLineView: UIView {
     }
 }
 
-/// Four small chevrons pointing down, fading away from the words they sit beside: the unread line's
-/// two ends in a plain chat.
-final class ChevronTrailView: UIView {
-    private static let chevron = CGSize(width: 7, height: 3.5)
-    private var marks: [CAShapeLayer] = []
-    /// The strongest chevron is the one beside the words: the last on the left side, the first on the right.
-    var strongAtStart = false { didSet { fade() } }
+/// A pair of template images shared by native and SwiftUI unread markers.
+/// The tint follows the date label, including changes of appearance.
+enum UnreadTrail {
+    static let left = draw(left: true)
+    static let right = draw(left: false)
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        for i in 0..<4 {
-            let x = CGFloat(i) * (Self.chevron.width + 5)
-            let p = UIBezierPath()
-            p.move(to: CGPoint(x: x, y: 0.75))
-            p.addLine(to: CGPoint(x: x + Self.chevron.width / 2, y: 0.75 + Self.chevron.height))
-            p.addLine(to: CGPoint(x: x + Self.chevron.width, y: 0.75))
-            let l = CAShapeLayer()
-            l.path = p.cgPath
-            l.fillColor = nil
-            l.lineWidth = 1.33
-            l.lineCap = .round
-            l.lineJoin = .round
-            layer.addSublayer(l)
-            marks.append(l)
-        }
-        fade()
-        paint()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: ChevronTrailView, _: UITraitCollection) in self.paint() }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func fade() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (i, l) in marks.enumerated() { l.opacity = 0.6 * Float(strongAtStart ? 4 - i : i + 1) / 4 }
-        CATransaction.commit()
-    }
-
-    private func paint() {
-        let c = UIColor.secondaryLabel.resolvedColor(with: traitCollection).withAlphaComponent(1).cgColor
-        marks.forEach { $0.strokeColor = c }
+    private static func draw(left: Bool) -> UIImage {
+        let size = PlainMetrics.chevronTrail
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let context = renderer.cgContext
+            let mid = size.height / 2
+            for i in 0..<4 {
+                let x = CGFloat(i) * 12
+                context.move(to: CGPoint(x: x, y: mid - 1.75))
+                context.addLine(to: CGPoint(x: x + 3.5, y: mid + 1.75))
+                context.addLine(to: CGPoint(x: x + 7, y: mid - 1.75))
+            }
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.setLineWidth(1.33)
+            context.replacePathWithStrokedPath()
+            context.clip()
+            let colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.6).cgColor] as CFArray
+            guard let fade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
+                                        locations: [0, 1]) else { return }
+            context.drawLinearGradient(fade, start: CGPoint(x: left ? 0 : size.width, y: mid),
+                                       end: CGPoint(x: size.width * (left ? 0.75 : 0.25), y: mid),
+                                       options: .drawsAfterEndLocation)
+        }.withRenderingMode(.alwaysTemplate)
     }
 }
 

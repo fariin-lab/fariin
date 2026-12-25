@@ -454,9 +454,8 @@ final class LinkPreviewBubbleView: UIView {
         // line only, give it a colour", then "don't use blue"). The bubble's own text tint, faint.
         let quoteCard = p.url.hasPrefix("fariin-quote://")
         isQuoteCard = quoteCard
-        backing.backgroundColor = tint.withAlphaComponent(quoteCard ? 0.08 : 0.10)
-        // A quote card is as round as the bubble (owner 2026-11-06: "use exactly the rounded the bubble uses").
-        if quoteCard { backing.layer.cornerRadius = 18 }
+        backing.backgroundColor = plan.flatQuote ? .clear : tint.withAlphaComponent(quoteCard ? 0.08 : 0.10)
+        if quoteCard { backing.layer.cornerRadius = plan.flatQuote ? 0 : 18 }
         backing.layer.borderWidth = 0
         backing.layer.borderColor = nil
 

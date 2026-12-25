@@ -384,15 +384,19 @@ enum BubbleText {
         // footer is (inline, own line, photo capsule, reaction row) and cannot land anywhere else.
         if plainHeader, let count = m.views {
             let font = BubbleMetrics.metaFont
-            let config = UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-            if let eye = UIImage(systemName: "eye.fill", withConfiguration: config) {
+            if s.length > 0 { s.addAttribute(.kern, value: 8, range: NSRange(location: s.length - 1, length: 1)) }
+            if let bars = UIImage(named: "ic_views_stats") {
+                // Keep the drawing within the font's ascent/descent. A taller attachment
+                // moves the entire timestamp down relative to the channel name.
+                let side = min(ceil(font.capHeight * 1.6) * 24 / 22,
+                               2 * font.ascender - font.capHeight,
+                               font.capHeight - 2 * font.descender)
+                let gap: CGFloat = 4
                 let icon = NSTextAttachment()
-                icon.image = eye.withTintColor(color, renderingMode: .alwaysOriginal)
-                icon.bounds = CGRect(x: 0, y: (font.capHeight - eye.size.height) / 2,
-                                     width: eye.size.width, height: eye.size.height)
-                if s.length > 0 { s.addAttribute(.kern, value: 8, range: NSRange(location: s.length - 1, length: 1)) }
+                icon.image = paddedViewsIcon(bars, side: side, gap: gap, color: color)
+                icon.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side + gap, height: side)
                 let image = NSMutableAttributedString(attachment: icon)
-                image.addAttributes([viewsEyeKey: true, .kern: 2], range: NSRange(location: 0, length: 1))
+                image.addAttributes([viewsEyeKey: true, .font: font], range: NSRange(location: 0, length: 1))
                 s.append(image)
             }
             s.append(NSAttributedString(string: compactViews(count), attributes: [.font: font, .foregroundColor: color]))

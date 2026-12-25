@@ -251,6 +251,7 @@ struct StoryReplyPlan {
 /// The OG card inside a text bubble. Rects are in BUBBLE coordinates.
 struct LinkPreviewPlan {
     var card: CGRect
+    var flatQuote = false
     var hero: CGRect?                   // an article's 170pt picture
     /// A quoted album's pictures inside `hero` (2 to 4, card coordinates, 2pt gaps). Empty = the
     /// hero is one picture.
@@ -539,10 +540,11 @@ enum MessageRowLayout {
         var divider: DividerPlan?
         if m.showsUnreadDivider {
             var p = unreadDivider(width: width, plain: m.plain)
-            p.leftLine.origin.y += y + 8
-            p.label.origin.y += y + 8
-            p.rightLine.origin.y += y + 8
-            y += p.label.height + 16                          // .padding(.vertical, 8)
+            let top = y + (m.plain ? PlainMetrics.unreadTop : 8)
+            p.leftLine.origin.y += top
+            p.label.origin.y += top
+            p.rightLine.origin.y += top
+            y = top + (m.plain ? PlainMetrics.unreadHeight + PlainMetrics.unreadBottom : p.label.height + 8)
             divider = p
         }
 
@@ -616,11 +618,12 @@ enum MessageRowLayout {
                 p.bubble.origin.y = header.maxY + PlainMetrics.nameToBlock
             }
             if col > 0 {
+                let size = lane ? PlainMetrics.avatarSize : BubbleMetrics.avatarSize
                 p.avatar = CGRect(x: lane ? PlainMetrics.avatarX : contentX,
-                                  y: lane ? y + top : p.bubble.maxY - BubbleMetrics.avatarSize,
-                                  width: BubbleMetrics.avatarSize, height: BubbleMetrics.avatarSize)
+                                  y: lane ? y + top : p.bubble.maxY - size,
+                                  width: size, height: size)
             }
-            contentHeight = p.bubble.maxY - y
+            contentHeight = max(p.bubble.maxY, p.avatar?.maxY ?? 0) - y
             body = .call(p)
         }
 
@@ -667,8 +670,9 @@ enum MessageRowLayout {
     }
 
     /// Keep the check beside the parked avatar, stopping before the row ends.
-    static func pinnedCheckTop(_ original: CGFloat, visibleTop: CGFloat, height: CGFloat) -> CGFloat {
-        let parked = floor(visibleTop + (BubbleMetrics.avatarSize - checkboxSize) / 2)
+    static func pinnedCheckTop(_ original: CGFloat, visibleTop: CGFloat, height: CGFloat,
+                               avatarSize: CGFloat) -> CGFloat {
+        let parked = floor(visibleTop + (avatarSize - checkboxSize) / 2)
         return max(original, min(parked, height - checkboxSize - 4))
     }
 
@@ -762,8 +766,9 @@ enum MessageRowLayout {
             let meta = BubbleText.lineSize(BubbleText.meta(b.meta, isMe: false, color: BubblePalette.receivedMeta, plainHeader: true))
             let tick: CGFloat = s.verified ? 4 + BubbleMetrics.verifiedSide : 0
             // The time always keeps its room; a long name is cut, and the tag goes before the name is.
-            let separate = meta.width + PlainMetrics.nameToMeta + tick + min(one.width, 44) > w
-            let timeWidth = min(meta.width, w)
+            let reservedName = min(one.width, 44) + tick + PlainMetrics.nameToMeta
+            let separate = !s.nameOnly && meta.width + reservedName > w
+            let timeWidth = min(meta.width, s.nameOnly ? max(0, w - reservedName) : w)
             let room = max(0, w - tick - (separate ? 0 : timeWidth + PlainMetrics.nameToMeta))
             let nameW = min(one.width, room)
             name = CGRect(x: x, y: y, width: nameW, height: one.height)
@@ -783,17 +788,20 @@ enum MessageRowLayout {
                     end += lead + chipW + 10
                 }
             }
-            // On the name's own baseline.
+            // Align the smaller figures to the channel title's visual center. Keep
+            // private and group sender headers on their existing baseline.
+            let metaOffset = s.nameOnly ? (one.height - meta.height) / 2
+                : BubbleMetrics.senderNameFont.ascender - BubbleMetrics.metaFont.ascender
             metaRow = CGRect(x: separate ? x : end + PlainMetrics.nameToMeta,
-                             y: separate ? y + one.height : y + BubbleMetrics.senderNameFont.ascender - BubbleMetrics.metaFont.ascender,
+                             y: separate ? y + one.height : y + metaOffset,
                              width: timeWidth, height: meta.height)
             if lane, s.showsAvatar {
                 // Centred between the name's caps and the first line of words.
                 let f = BubbleMetrics.senderNameFont
                 let centre = ((f.ascender - f.capHeight) + one.height + PlainMetrics.nameToText
                               + BubbleMetrics.bodyFont.ascender) / 2
-                avatar = CGRect(x: PlainMetrics.avatarX, y: y + max(0, centre - BubbleMetrics.avatarSize / 2),
-                                width: BubbleMetrics.avatarSize, height: BubbleMetrics.avatarSize)
+                avatar = CGRect(x: PlainMetrics.avatarX, y: y + max(0, centre - PlainMetrics.avatarSize / 2),
+                                width: PlainMetrics.avatarSize, height: PlainMetrics.avatarSize)
             }
             y += one.height + (separate ? meta.height : 0)
         }
@@ -1481,7 +1489,7 @@ enum MessageRowLayout {
                 }
                 return
             }
-            let (size, plan) = linkPreview(card, textColor: textColor, width: contentW)
+            let (size, plan) = linkPreview(card, textColor: textColor, width: contentW, plain: b.boxless)
             var placed = plan
             let rect = CGRect(x: hPad, y: innerY, width: contentW, height: size.height)
             placed.card = rect
@@ -3307,8 +3315,18 @@ enum MessageRowLayout {
     /// Returns the card's size at `width`, and a plan whose rects are relative to the card's own
     /// origin. The caller places it and offsets.
     private static func linkPreview(_ p: BubbleBody.LinkPreview, textColor: UIColor,
-                                    width: CGFloat, compactQuote: Bool = false) -> (CGSize, LinkPreviewPlan) {
-        let pad: CGFloat = 10
+                                    width: CGFloat, plain: Bool, compactQuote: Bool = false) -> (CGSize, LinkPreviewPlan) {
+        // Pasted links keep their link preview. A quoted post sits directly on the
+        // Plain page, including when attached to a photo, video or album.
+        let flat = plain && !p.postLink && p.url.hasPrefix("fariin-quote://")
+        var result = measureLinkPreview(p, textColor: textColor, width: width,
+                                        compactQuote: compactQuote, pad: flat ? 0 : 10)
+        result.1.flatQuote = flat
+        return result
+    }
+
+    private static func measureLinkPreview(_ p: BubbleBody.LinkPreview, textColor: UIColor,
+                                           width: CGFloat, compactQuote: Bool, pad: CGFloat) -> (CGSize, LinkPreviewPlan) {
         let inner = max(1, width - pad * 2)
         var y: CGFloat = 0
 
@@ -3359,9 +3377,9 @@ enum MessageRowLayout {
         case .article where p.url.hasPrefix("fariin-quote://"):
             // A QUOTED CHANNEL POST (owner 2026-11-06, his reference): a 20pt channel photo with the
             // channel's name in blue, the post's picture with its own corners, then its words.
-            if let qp = p.quotedPoll { return quotedPollQuote(p, qp, textColor: textColor, width: width) }
-            if let qm = p.quotedMusic { return quotedMusicQuote(p, qm, textColor: textColor, width: width) }
-            y = 10
+            if let qp = p.quotedPoll { return quotedPollQuote(p, qp, textColor: textColor, width: width, pad: pad) }
+            if let qm = p.quotedMusic { return quotedMusicQuote(p, qm, textColor: textColor, width: width, pad: pad) }
+            y = pad
             // ⛔ 24pt PHOTO, 16pt NAME (owner 2026-11-08: "channel name looks small"). The name
             // matches the card's own 16pt words; the header row is the photo's height.
             let head: CGFloat = 24
@@ -3390,10 +3408,11 @@ enum MessageRowLayout {
             y += head + 8
             // A channel quote of an article WITH words or photos added (owner 2026-12-01, mockup
             // steps 16-17): the compact card in the cover colour, 6 pt in, drawn by the card's view.
+            let articlePad = min(pad, 6)
             if let art = p.quotedArticle, p.articleCompact {
-                let w = max(1, width - 12)
+                let w = max(1, width - 2 * articlePad)
                 let cp = ArticleCompactLayout.measure(art, source: p.title, width: w)
-                let rect = CGRect(x: 6, y: y - 2, width: w, height: cp.size.height)
+                let rect = CGRect(x: articlePad, y: y - 2, width: w, height: cp.size.height)
                 var plan = LinkPreviewPlan(card: .zero, hero: nil, heroTiles: [], avatar: avatar,
                                            title: titleRect, titleAttr: titleAttr,
                                            subtitle: nil, subtitleAttr: nil,
@@ -3401,15 +3420,15 @@ enum MessageRowLayout {
                                            divider: nil, button: nil, buttonLabel: nil, buttonAttr: nil)
                 plan.article = rect
                 plan.articleCompact = cp
-                return (CGSize(width: width, height: rect.maxY + 6), plan)
+                return (CGSize(width: width, height: rect.maxY + articlePad), plan)
             }
             // ⛔ A CHANNEL QUOTE OF AN ARTICLE WITH NOTHING ADDED (owner 2026-12-01, SPEC 11.7 FINAL):
             // the same header, then the FULL article card in place of the post's words and picture,
             // 6 pt in from the quote card's edges. The row draws the card (`articleFrame`).
             if let art = p.quotedArticle, art.host == .quoted, p.articleSentence == nil {
-                let w = max(1, width - 12)
+                let w = max(1, width - 2 * articlePad)
                 let m = ArticleCardLayout.measure(art, width: w, top: 0)
-                let rect = CGRect(x: 6, y: y - 2, width: w, height: ceil(m.bottom + 10))
+                let rect = CGRect(x: articlePad, y: y - 2, width: w, height: ceil(m.bottom + 10))
                 var plan = LinkPreviewPlan(card: .zero, hero: nil, heroTiles: [], avatar: avatar,
                                            title: titleRect, titleAttr: titleAttr,
                                            subtitle: nil, subtitleAttr: nil,
@@ -3417,7 +3436,7 @@ enum MessageRowLayout {
                                            divider: nil, button: nil, buttonLabel: nil, buttonAttr: nil)
                 plan.article = rect
                 plan.articlePlan = m.plan
-                return (CGSize(width: width, height: rect.maxY + 6), plan)
+                return (CGSize(width: width, height: rect.maxY + articlePad), plan)
             }
             var subtitle: CGRect?
             var subtitleAttr: NSAttributedString?
@@ -3481,7 +3500,7 @@ enum MessageRowLayout {
                     y += h
                 }
             }
-            y += 10
+            y += pad
             return (CGSize(width: width, height: y),
                     LinkPreviewPlan(card: .zero, hero: hero, heroTiles: heroTiles, avatar: avatar,
                                     title: titleRect, titleAttr: titleAttr,
@@ -3719,10 +3738,9 @@ enum MessageRowLayout {
     /// quote card's header with a "Poll" tag, the question at 15 bold, up to three 28pt option bars,
     /// "+N more" past three, and the live "N votes · tap to vote" line.
     private static func quotedPollQuote(_ p: BubbleBody.LinkPreview, _ qp: BubbleBody.QuotedPoll,
-                                        textColor: UIColor, width: CGFloat) -> (CGSize, LinkPreviewPlan) {
-        let pad: CGFloat = 10
+                                        textColor: UIColor, width: CGFloat, pad: CGFloat) -> (CGSize, LinkPreviewPlan) {
         let inner = max(1, width - pad * 2)
-        var y: CGFloat = 10
+        var y = pad
         let head: CGFloat = 24
         let avatar = CGRect(x: pad, y: y, width: head, height: head)
         let secondary = textColor.withAlphaComponent(0.55)
@@ -3788,7 +3806,7 @@ enum MessageRowLayout {
         let footerAttr = NSAttributedString(string: "Tap to vote", attributes: [
             .font: footFont, .foregroundColor: textColor.withAlphaComponent(0.6)])
         let footer = CGRect(x: pad, y: y, width: inner, height: ceil(footFont.lineHeight))
-        y += footer.height + 10
+        y += footer.height + pad
 
         var plan = LinkPreviewPlan(card: .zero, hero: nil, heroTiles: [], avatar: avatar,
                                    title: titleRect, titleAttr: titleAttr,
@@ -3807,10 +3825,9 @@ enum MessageRowLayout {
     /// at 15.5 semibold and its line ("Playlist · 2 songs", "<artist> · 3:07") at 13, secondary,
     /// centred beside the cover. The same height whatever the words say.
     private static func quotedMusicQuote(_ p: BubbleBody.LinkPreview, _ qm: BubbleBody.QuotedMusic,
-                                         textColor: UIColor, width: CGFloat) -> (CGSize, LinkPreviewPlan) {
-        let pad: CGFloat = 10
+                                         textColor: UIColor, width: CGFloat, pad: CGFloat) -> (CGSize, LinkPreviewPlan) {
         let inner = max(1, width - pad * 2)
-        var y: CGFloat = 10
+        var y = pad
         let head: CGFloat = 24
         let avatar = CGRect(x: pad, y: y, width: head, height: head)
         let tagColor = textColor.withAlphaComponent(0.55)
@@ -3847,7 +3864,7 @@ enum MessageRowLayout {
         let top = y + max(0, (side - nH - gap - lH) / 2)
         let nameRect = CGRect(x: x, y: top, width: colW, height: nH)
         let lineRect = CGRect(x: x, y: top + nH + gap, width: colW, height: lH)
-        y += side + 10
+        y += side + pad
 
         // The cover is the music view's own (`plan.music.cover`), not the card's hero.
         var plan = LinkPreviewPlan(card: .zero, hero: nil, heroTiles: [], avatar: avatar,
@@ -4544,7 +4561,7 @@ enum MessageRowLayout {
             y += size.height + 6
         }
         // A photo post's quote: the compact card, picture beside the words.
-        let (size, plan) = linkPreview(card, textColor: textColor, width: avail, compactQuote: true)
+        let (size, plan) = linkPreview(card, textColor: textColor, width: avail, plain: b.boxless, compactQuote: true)
         var link = plan
         link.card = CGRect(x: inset, y: y, width: avail, height: size.height)
         y = link.card.maxY + BubbleMetrics.metaGap
@@ -5167,17 +5184,21 @@ enum MessageRowLayout {
 
     private static func unreadDivider(width: CGFloat, plain: Bool = false) -> DividerPlan {
         let attr = NSAttributedString(string: "Unread Messages", attributes: [
-            .font: BubbleMetrics.noticeFont,
+            .font: plain ? UIFont.systemFont(ofSize: PlainMetrics.unreadFontSize) : BubbleMetrics.noticeFont,
             .foregroundColor: plain ? UIColor.secondaryLabel : BubblePalette.accent])
-        let size = BubbleText.size(attr, width: width)
+        let size = BubbleText.size(attr, width: plain ? .greatestFiniteMagnitude : width)
         if plain {
-            // The words between two short rows of chevrons that fade outwards (2026-12-25).
             let trail = PlainMetrics.chevronTrail
-            let x = (width - size.width) / 2, top = (size.height - trail.height) / 2
+            let gap = PlainMetrics.unreadGap
+            let labelWidth = min(size.width, max(0, width))
+            let x = (width - labelWidth) / 2
+            let y = (PlainMetrics.unreadHeight - size.height) / 2
+            let top = (PlainMetrics.unreadHeight - trail.height) / 2
+            let decorated = x >= gap + trail.width
             return DividerPlan(
-                leftLine: CGRect(x: x - 14 - trail.width, y: top, width: trail.width, height: trail.height),
-                label: CGRect(x: x, y: 0, width: size.width, height: size.height),
-                rightLine: CGRect(x: x + size.width + 14, y: top, width: trail.width, height: trail.height),
+                leftLine: decorated ? CGRect(x: x - gap - trail.width, y: top, width: trail.width, height: trail.height) : .zero,
+                label: CGRect(x: x, y: y, width: labelWidth, height: size.height),
+                rightLine: decorated ? CGRect(x: x + labelWidth + gap, y: top, width: trail.width, height: trail.height) : .zero,
                 attr: attr, chevrons: true)
         }
         let inset = BubbleMetrics.rowMargin

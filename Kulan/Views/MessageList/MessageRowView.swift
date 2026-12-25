@@ -945,8 +945,8 @@ final class MessageRowView: UIView {
     /// A sibling of this view, set by the cell.
     weak var fixedHost: UIView?
     private var headerPill: RowNoticePillView?
-    private var dividerLeft: UIView?
-    private var dividerRight: UIView?
+    private var dividerLeft: UIImageView?
+    private var dividerRight: UIImageView?
     private var dividerLabel: UILabel?
     private var noticeView: RowNoticePillView?
     private var noticeButtonViews: [RowNoticePillView] = []
@@ -1323,7 +1323,9 @@ final class MessageRowView: UIView {
             return
         }
         if dividerLeft == nil {
-            let l = UIView(), r = UIView(), lab = UILabel()
+            let l = UIImageView(), r = UIImageView(), lab = UILabel()
+            l.tintColor = .secondaryLabel
+            r.tintColor = .secondaryLabel
             lab.textAlignment = .center
             let host = fixedHost ?? self
             host.addSubview(l); host.addSubview(r); host.addSubview(lab)
@@ -1337,16 +1339,8 @@ final class MessageRowView: UIView {
         dividerRight?.frame = d.rightLine
         dividerLabel?.attributedText = d.attr
         dividerLabel?.frame = d.label
-        for (host, start) in [(dividerLeft, false), (dividerRight, true)] {
-            var trail = host?.subviews.first as? ChevronTrailView
-            if d.chevrons, trail == nil, let host {
-                let t = ChevronTrailView(frame: CGRect(origin: .zero, size: PlainMetrics.chevronTrail))
-                t.strongAtStart = start
-                host.addSubview(t)
-                trail = t
-            }
-            trail?.isHidden = !d.chevrons
-        }
+        dividerLeft?.image = d.chevrons ? UnreadTrail.left : nil
+        dividerRight?.image = d.chevrons ? UnreadTrail.right : nil
     }
 
     private func applyCheckbox(_ m: MessageRowModel, _ p: RowPlan) {
@@ -1398,7 +1392,14 @@ final class MessageRowView: UIView {
     func pinPlainCheck(visibleTop: CGFloat) {
         guard let p = plan, let rect = p.checkbox, let box = checkbox,
               model?.plain == true, model?.selecting == true else { return }
-        let top = MessageRowLayout.pinnedCheckTop(rect.minY, visibleTop: visibleTop, height: p.height)
+        let size: CGFloat
+        switch p.body {
+        case .bubble: size = runSender == nil ? BubbleMetrics.avatarSize : PlainMetrics.avatarSize
+        case .call(let call): size = call.avatar?.height ?? BubbleMetrics.avatarSize
+        case .notice: return
+        }
+        let top = MessageRowLayout.pinnedCheckTop(rect.minY, visibleTop: visibleTop, height: p.height,
+                                                  avatarSize: size)
         if abs(box.frame.minY - top) > 0.25 {
             UIView.performWithoutAnimation { box.center.y = top + rect.height / 2 }
         }
@@ -2288,7 +2289,7 @@ final class MessageRowView: UIView {
     func placeRunAvatar(minY: CGFloat?) {
         guard let s = runSender, let p = plan, case .bubble(let b) = p.body else { return }
         guard let y = minY else { avatarView?.isHidden = true; avatarLift = 0; return }
-        let size = BubbleMetrics.avatarSize
+        let size = runsFromTop ? PlainMetrics.avatarSize : BubbleMetrics.avatarSize
         let x = b.avatar?.minX ?? (runsFromTop ? PlainMetrics.avatarX : b.bubble.minX - BubbleMetrics.avatarGap - size)
         let v = avatarView ?? {
             let v = RowAvatarView(); addSubview(v); avatarView = v; return v

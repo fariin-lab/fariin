@@ -7137,7 +7137,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
                 // scrolls off, then waiting under the header until the run's end pushes it away.
                 let top = head.slot.first ? head.slot.top : -.greatestFiniteMagnitude
                 let end = host.slot.last ? host.slot.bottom : .greatestFiniteMagnitude
-                let y = min(max(top, visibleTop), max(top, end - BubbleMetrics.avatarSize))
+                let y = min(max(top, visibleTop), max(top, end - PlainMetrics.avatarSize))
                 // The first row reaching under the header may already be past it: the row holding the
                 // photo's own place carries it, so it is never cut with a row that leaves.
                 let carrier = run.last(where: { $0.cell.frame.minY <= y })?.cell ?? head.cell

@@ -1635,20 +1635,26 @@ struct ActivityView: UIViewControllerRepresentable {
 // Appearance root (user's reference): live preview, quick chat-theme cards, and four
 // doors — Chat Wallpaper / Chat Color / App Icon / Night Mode — each its own page
 // (AppearancePages.swift). Theme cards and the doors apply to ALL chats.
-/// Auto / Plain / Bubbles, each a small picture of a chat drawn that way (owner 2026-12-25).
+// The pill lives behind the entire row. Its position and width can interpolate even
+// when the old and new labels belong to different buttons in a List cell.
+private struct StyleLabelBounds: PreferenceKey {
+    static let defaultValue: [MessageStyle: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [MessageStyle: Anchor<CGRect>], nextValue: () -> [MessageStyle: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct MessageStylePicker: View {
-    @Namespace private var styleSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var direction
     let selected: MessageStyle
     let choose: (MessageStyle) -> Void
 
     private static let styles: [MessageStyle] = [.auto, .plain, .bubbles]
-    static let motion = Animation.spring(duration: 0.4, bounce: 0.12)
+    private static let motion = Animation.spring(duration: 0.32, bounce: 0.08)
     private static let gap: CGFloat = 12
     private static let pictureHeight: CGFloat = 96
 
-    // One moving stroke survives rapid changes, including Auto resolving to the same layout.
+    // The preview's reveal begins above the selected card, including in RTL.
     static func indicatorFrame(for style: MessageStyle, width: CGFloat, rtl: Bool) -> CGRect {
         let count = styles.count
         let position = styles.firstIndex(of: style) ?? 0
@@ -1663,26 +1669,23 @@ struct MessageStylePicker: View {
                 let on = style == selected
                 Button { if !on { choose(style) } } label: {
                     VStack(spacing: 8) {
-                        picture(style)
+                        picture(style, selected: on)
                             .frame(height: Self.pictureHeight)
                             .frame(minWidth: 0, maxWidth: .infinity)
                             .background(Color(.systemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(Color(.separator), lineWidth: 1))
+                                .strokeBorder(on ? Color.fariinAction : Color(.separator), lineWidth: on ? 2 : 1))
+                            .scaleEffect(on ? 1.035 : 0.975)
+                            .animation(reduceMotion ? nil : Self.motion, value: on)
                         Text(style.label)
                             .font(.subheadline.weight(on ? .semibold : .regular))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .foregroundStyle(on ? Color.onFariinAction : Color.primary)
                             .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background {
-                                if on {
-                                    Capsule().fill(Color.fariinAction)
-                                        .matchedGeometryEffect(id: "style", in: styleSelection)
-                                        .transition(.identity)
-                                }
-                            }
+                            .anchorPreference(key: StyleLabelBounds.self, value: .bounds) { [style: $0] }
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: on)
                     }
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .contentShape(Rectangle())
@@ -1692,34 +1695,32 @@ struct MessageStylePicker: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .overlay {
+        .backgroundPreferenceValue(StyleLabelBounds.self) { bounds in
             GeometryReader { proxy in
-                let rect = Self.indicatorFrame(for: selected, width: proxy.size.width,
-                                               rtl: direction == .rightToLeft)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.fariinAction, lineWidth: 2)
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: rect.midX, y: rect.midY)
+                if let anchor = bounds[selected] {
+                    let rect = proxy[anchor]
+                    Capsule().fill(Color.fariinAction)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .animation(reduceMotion ? nil : Self.motion, value: selected)
+                }
             }
-            // Coordinates above already account for the surrounding reading direction.
-            .environment(\.layoutDirection, .leftToRight)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .animation(reduceMotion ? nil : Self.motion, value: selected)
         .padding(16)
     }
 
-    @ViewBuilder private func picture(_ style: MessageStyle) -> some View {
+    @ViewBuilder private func picture(_ style: MessageStyle, selected: Bool) -> some View {
         switch style {
-        case .plain: plainLines
-        case .bubbles: bubbleShapes
+        case .plain: plainLines(selected)
+        case .bubbles: bubbleShapes(selected)
         case .auto:
             // Half of each, cut down the middle.
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    bubbleShapes.frame(width: g.size.width, height: g.size.height)
-                    plainLines
+                    bubbleShapes(selected).frame(width: g.size.width, height: g.size.height)
+                    plainLines(selected)
                         .frame(width: g.size.width, height: g.size.height)
                         .background(Color(.systemBackground))
                         .mask(alignment: .leading) { Rectangle().frame(width: g.size.width / 2) }
@@ -1729,10 +1730,12 @@ struct MessageStylePicker: View {
         }
     }
 
-    private var plainLines: some View {
+    private func plainLines(_ selected: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             plainRow(.orange, 34, 52)
+                .modifier(StyleSampleMotion(selected: selected, index: 0))
             plainRow(.purple, 26, 44)
+                .modifier(StyleSampleMotion(selected: selected, index: 1))
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -1749,11 +1752,14 @@ struct MessageStylePicker: View {
         }
     }
 
-    private var bubbleShapes: some View {
+    private func bubbleShapes(_ selected: Bool) -> some View {
         VStack(spacing: 7) {
             bubble(Color(.systemGray5), 50, .leading)
+                .modifier(StyleSampleMotion(selected: selected, index: 0))
             bubble(Color.fariinAction, 44, .trailing)
+                .modifier(StyleSampleMotion(selected: selected, index: 1))
             bubble(Color(.systemGray5), 36, .leading)
+                .modifier(StyleSampleMotion(selected: selected, index: 2))
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1766,18 +1772,129 @@ struct MessageStylePicker: View {
     }
 }
 
+private struct StyleSampleMotion: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let selected: Bool
+    let index: Int
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(selected ? 1 : 0.55)
+            .scaleEffect(x: selected ? 1 : 0.88, y: 1, anchor: .leading)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2)
+                .delay(selected ? 0.08 + Double(index) * 0.055 : 0), value: selected)
+    }
+}
+
+// Measured from the Appearance recording. The sweep starts just below the preview.
+// Its soft edge must travel beyond the farthest corner before the mask is removed.
+struct StyleSweep {
+    // On a quick reversal, retrace the existing circle. Swapping its origin or
+    // inverting the mask halfway through would flash the opposite half of the page.
+    struct Run {
+        let id = UUID()
+        let origin: MessageStyle
+        let revealsPlain: Bool
+        let targetPlain: Bool
+
+        init(style: MessageStyle, plain: Bool, continuing previous: Run?) {
+            origin = previous?.origin ?? style
+            revealsPlain = previous?.revealsPlain ?? plain
+            targetPlain = plain
+        }
+    }
+
+    let center: UnitPoint
+    let feather: CGFloat
+    let distance: CGFloat
+
+    init(size: CGSize, card: CGRect) {
+        let x = min(max(card.midX, 0), size.width)
+        center = UnitPoint(x: x / max(1, size.width), y: 1.12)
+        feather = min(64, size.width * 0.15)
+        distance = hypot(max(x, size.width - x), size.height * 1.12) + feather
+    }
+
+    func radii(at progress: CGFloat) -> (inner: CGFloat, outer: CGFloat) {
+        let outer = max(0.01, min(1, progress) * distance)
+        return (max(0, outer - feather), outer)
+    }
+}
+
+// All the visible theme cards use the strip's coordinates, so the same soft edge
+// crosses the row even when the carousel is scrolled to the middle.
+private struct StyleWallpaperReveal: ViewModifier, Animatable {
+    @Environment(\.layoutDirection) private var direction
+    let run: StyleSweep.Run?
+    var bubbleAmount: CGFloat
+    var inStrip = false
+
+    var animatableData: CGFloat {
+        get { bubbleAmount }
+        set { bubbleAmount = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        if bubbleAmount > 0 {
+            content.mask {
+                if let run, bubbleAmount < 1 {
+                    GeometryReader { proxy in
+                        let local = CGRect(origin: .zero, size: proxy.size)
+                        let bounds = inStrip ? (proxy.bounds(of: .scrollView(axis: .horizontal)) ?? local) : local
+                        let card = MessageStylePicker.indicatorFrame(for: run.origin,
+                            width: max(0, bounds.width - 32), rtl: direction == .rightToLeft)
+                        let sweep = StyleSweep(size: bounds.size, card: card.offsetBy(dx: 16, dy: 0))
+                        let r = sweep.radii(at: run.revealsPlain ? 1 - bubbleAmount : bubbleAmount)
+                        RadialGradient(colors: run.revealsPlain ? [.clear, .black] : [.black, .clear],
+                                       center: sweep.center, startRadius: r.inner, endRadius: r.outer)
+                            .frame(width: bounds.width, height: bounds.height)
+                            .position(x: bounds.midX, y: bounds.midY)
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+                } else {
+                    Rectangle()
+                }
+            }
+            .transition(.identity)
+        }
+    }
+}
+
+// Keep the messages separate from the sweep so the edge never cuts a word in half.
+// Both samples size the same List row.
+private struct MessageStylePreview<Plain: View, Bubbles: View>: View, Animatable {
+    @Environment(\.layoutDirection) private var direction
+    let isPlain: Bool
+    var bubbleAmount: CGFloat
+    let plain: Plain
+    let bubbles: Bubbles
+
+    var animatableData: CGFloat {
+        get { bubbleAmount }
+        set { bubbleAmount = newValue }
+    }
+
+    var body: some View {
+        let fraction = min(1, max(0, (bubbleAmount - 0.20) / 0.65))
+        let sign: CGFloat = direction == .rightToLeft ? -1 : 1
+        ZStack {
+            plain
+                .opacity(1 - Double(fraction))
+                .offset(x: -sign * 12 * fraction)
+                .accessibilityHidden(!isPlain)
+            bubbles
+                .opacity(Double(fraction))
+                .offset(x: sign * 12 * (1 - fraction))
+                .accessibilityHidden(isPlain)
+        }
+        .clipped()
+    }
+}
+
 struct AppearanceSettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceStyleMotion
-
-    private var styleMotion: Animation? {
-        reduceStyleMotion ? nil : MessageStylePicker.motion
-    }
-
-    private var styleTransition: AnyTransition {
-        if reduceStyleMotion { return .identity }
-        return .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97)),
-                           removal: .opacity.animation(.easeOut(duration: 0.15)))
-    }
+    @State private var displayedPlain: Bool?
+    @State private var activeSweep: StyleSweep.Run?
 
     @AppStorage("appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @AppStorage(BubbleStyles.key) private var bubbleStyleId = ""   // the row's label follows a Save
@@ -1804,16 +1921,16 @@ struct AppearanceSettingsView: View {
         List {
             Section {
                 VStack(spacing: 0) {
-                    ZStack {
-                        Group {
-                            if previewPlain { plainPreview } else { preview }
+                    MessageStylePreview(isPlain: previewPlain, bubbleAmount: previewBubbleAmount,
+                                        plain: plainPreview, bubbles: preview)
+                        .background {
+                            PreviewWallpaper(wallpaper: defaultWallpaper, dark: dark)
+                                .modifier(StyleWallpaperReveal(run: activeSweep, bubbleAmount: previewBubbleAmount))
                         }
-                        .id(wallStore.messageStyle)
-                        .transition(styleTransition)
-                    }
-                    .clipped()
-                    .animation(styleMotion, value: wallStore.messageStyle)
-                    .animation(styleMotion, value: previewPlain)
+                        .background(Color(hex: PlainMetrics.page(dark: dark)))
+                        .onChange(of: previewPlain, initial: true) { _, plain in
+                            updatePreview(plain: plain)
+                        }
                     themeCards
                 }
                 .listRowInsets(EdgeInsets())
@@ -1824,12 +1941,7 @@ struct AppearanceSettingsView: View {
             // Message Style (owner 2026-12-25): read through the store, so a tap redraws this page
             // and every open chat at once.
             Section {
-                MessageStylePicker(selected: wallStore.messageStyle) { s in
-                    guard s != wallStore.messageStyle else { return }
-                    withAnimation(styleMotion) {
-                        wallStore.setMessageStyle(s)
-                    }
-                }
+                MessageStylePicker(selected: wallStore.messageStyle, choose: wallStore.setMessageStyle)
                     .listRowInsets(EdgeInsets())
             } header: {
                 Text("Message Style")
@@ -1877,12 +1989,28 @@ struct AppearanceSettingsView: View {
         .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.colorScheme ?? nil)
     }
 
-    /// What a chat with no wallpaper of its own looks like in the chosen style.
+    private var previewBubbleAmount: CGFloat { (displayedPlain ?? previewPlain) ? 0 : 1 }
+
     private var previewPlain: Bool {
-        switch wallStore.messageStyle {
-        case .plain: return true
-        case .bubbles: return false
-        case .auto: return defaultWallpaper == .none
+        let style = wallStore.messageStyle
+        return style == .plain || (style == .auto && defaultWallpaper == .none)
+    }
+
+    // Run in the preview cell after the List has processed the store update. Letting
+    // that update replace the sample directly used to skip its transition entirely.
+    private func updatePreview(plain: Bool) {
+        guard let current = displayedPlain, current != plain, !reduceStyleMotion else {
+            displayedPlain = plain
+            activeSweep = nil
+            return
+        }
+        let run = StyleSweep.Run(style: wallStore.messageStyle, plain: plain, continuing: activeSweep)
+        let delay = activeSweep == nil ? 0.12 : 0.0
+        activeSweep = run
+        withAnimation(.easeInOut(duration: 0.40).delay(delay), completionCriteria: .removed) {
+            displayedPlain = run.targetPlain
+        } completion: {
+            if activeSweep?.id == run.id { activeSweep = nil }
         }
     }
 
@@ -1894,7 +2022,8 @@ struct AppearanceSettingsView: View {
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity)
             HStack(alignment: .top, spacing: 10) {
-                Circle().fill(Color.orange.gradient).frame(width: 34, height: 34)
+                Circle().fill(Color.orange.gradient)
+                    .frame(width: PlainMetrics.avatarSize, height: PlainMetrics.avatarSize)
                     .overlay { Text("A").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -1915,7 +2044,6 @@ struct AppearanceSettingsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .background(Color(hex: PlainMetrics.page(dark: dark)))
     }
 
     // Live preview drawn on the CURRENT all-chats wallpaper with the CURRENT bubble color.
@@ -1929,31 +2057,36 @@ struct AppearanceSettingsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .background(previewBackground)
     }
 
-    @ViewBuilder private var previewBackground: some View {
-        switch defaultWallpaper {
-        case .none:
-            Color(.secondarySystemGroupedBackground)
-        case .gradient(let id):
-            if let g = ChatWallpapers.gradient(id) {
-                GradientWallpaperView(g: g, dark: dark)
-            } else { Color(.secondarySystemGroupedBackground) }
-        case .photo(let id):
-            if let img = wallStore.libraryImage(id) {
-                Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() }.clipped()
-            } else { Color(.secondarySystemGroupedBackground) }
-        case .color(let hex):
-            Color(hex: hex)
-        case .animated(let id):
-            if let a = AnimatedWallpapers.find(id) {
-                AnimatedWallpaperView(wallpaper: a, dark: dark, preview: true)
-            } else { Color(.secondarySystemGroupedBackground) }
-        case .preset(let id):
-            if let g = WallpaperPreset(id: id).theme {
-                GradientWallpaperView(g: g, dark: dark)
-            } else { Color(.secondarySystemGroupedBackground) }
+    // Keep image decoding and animated wallpaper setup out of the settled Plain preview.
+    private struct PreviewWallpaper: View {
+        let wallpaper: ChatWallpaper
+        let dark: Bool
+
+        var body: some View {
+            switch wallpaper {
+            case .none:
+                Color(.secondarySystemGroupedBackground)
+            case .gradient(let id):
+                if let g = ChatWallpapers.gradient(id) {
+                    GradientWallpaperView(g: g, dark: dark)
+                } else { Color(.secondarySystemGroupedBackground) }
+            case .photo(let id):
+                if let img = WallpaperStore.shared.libraryImage(id) {
+                    Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() }.clipped()
+                } else { Color(.secondarySystemGroupedBackground) }
+            case .color(let hex):
+                Color(hex: hex)
+            case .animated(let id):
+                if let a = AnimatedWallpapers.find(id) {
+                    AnimatedWallpaperView(wallpaper: a, dark: dark, preview: true)
+                } else { Color(.secondarySystemGroupedBackground) }
+            case .preset(let id):
+                if let g = WallpaperPreset(id: id).theme {
+                    GradientWallpaperView(g: g, dark: dark)
+                } else { Color(.secondarySystemGroupedBackground) }
+            }
         }
     }
 
@@ -1996,7 +2129,13 @@ struct AppearanceSettingsView: View {
                         // 150 tall (was 118) — owner, 2026-09-27: "these wallpaper preview cards look
                         // small in height". A phone-shaped card reads as a wallpaper, not a swatch.
                         .frame(width: 92, height: 150)
-                        .background(GradientWallpaperView(g: g, dark: dark))
+                        .background {
+                            GradientWallpaperView(g: g, dark: dark)
+                                .modifier(StyleWallpaperReveal(run: activeSweep, bubbleAmount: previewBubbleAmount,
+                                                               inStrip: true))
+                        }
+                        .background(themeColor.solid.opacity(0.14))
+                        .background(Color(hex: PlainMetrics.page(dark: dark)))
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)

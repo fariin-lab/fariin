@@ -37,10 +37,10 @@ enum MessageStyle: String, CaseIterable, Identifiable {
 
 /// The measurements of a plain message (`MessageRowLayout.plainMessage`), in points.
 enum PlainMetrics {
-    /// The sender's photo from the screen's edge. It is `BubbleMetrics.avatarSize` wide, then a gap
-    /// of 10, then the words.
+    /// Plain direct and group messages reserve this column even on continuation rows.
     static let avatarX: CGFloat = 7
-    static let textX: CGFloat = 7 + BubbleMetrics.avatarSize + 10
+    static let avatarSize: CGFloat = 40
+    static let textX: CGFloat = avatarX + avatarSize + 10
     /// Both sides of a message with no photo lane (a channel post), and the right side of every one.
     static let margin: CGFloat = 16
     static let nameToMeta: CGFloat = 6
@@ -85,8 +85,13 @@ enum PlainMetrics {
         ? UIColor(red: 0x3A / 255, green: 0x3A / 255, blue: 0x3C / 255, alpha: 1)
         : UIColor(red: 0xDC / 255, green: 0xDC / 255, blue: 0xE1 / 255, alpha: 1) }
 
-    /// The four fading chevrons at each end of the unread line (`ChevronTrailView`).
-    static let chevronTrail = CGSize(width: 43, height: 5)
+    // Plain unread marker. Keep the UIKit row and the SwiftUI fallback in sync.
+    static let unreadFontSize: CGFloat = 13
+    static let unreadTop: CGFloat = 6
+    static let unreadHeight: CGFloat = 25
+    static let unreadBottom: CGFloat = 5
+    static let unreadGap: CGFloat = 14
+    static let chevronTrail = CGSize(width: 44, height: 8)
 }
 
 /// My bubble in a plain chat: the chat's own colour, softened until dark words read on it (light
