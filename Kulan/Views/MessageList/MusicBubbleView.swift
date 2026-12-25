@@ -660,7 +660,8 @@ final class MusicBubbleView: UIView {
     }
 
     private var secondary: UIColor {
-        (music?.isMe ?? false) ? UIColor.white.withAlphaComponent(0.78) : .secondaryLabel
+        // White belongs to the strong bubble; the soft one's ink is dark (2026-12-25).
+        (music?.isMe ?? false) && tint == BubblePalette.myText ? UIColor.white.withAlphaComponent(0.78) : .secondaryLabel
     }
 
     private func attr(_ s: String, _ font: UIFont, _ color: UIColor) -> NSAttributedString {

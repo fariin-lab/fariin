@@ -511,6 +511,8 @@ enum BubbleText {
         let textColor = t.placeholder ? textColor.withAlphaComponent(0.45) : textColor
         let (body, links) = self.body(t, isMe: isMe, textColor: textColor, accent: accent, linkColor: linkColor,
                                       liveEmoji: liveEmoji)
+        // No footer at all (a plain message, 2026-12-25): the words alone decide the width.
+        if meta.isBlank { return Built(body: body, links: links, metaOnOwnLine: false, minContentWidth: 0) }
         let footer = footerWidth(meta, isMe: isMe)
         if let trailing = trailingLineWidth(body, width: textAvail), trailing + footer <= textAvail {
             return Built(body: body, links: links, metaOnOwnLine: false,

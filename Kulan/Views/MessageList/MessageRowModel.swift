@@ -73,6 +73,9 @@ struct QuoteChrome: Equatable {
     var snippet: String
     var thumb: Thumb
     var isStatus: Bool
+    /// Who is quoted: the small face and the name's colour on a plain chat's reply line (2026-12-25).
+    var authorUid: String = ""
+    var authorPhoto: String? = nil
 }
 
 /// Time, edited tag and delivery tick — the footer inside every bubble.
@@ -102,6 +105,14 @@ struct MetaChrome: Equatable {
     /// runs down — a bubble that resized every second would be the bloom this file's notes warn
     /// about, once a second, on every expiring row on screen.
     var expiresAt: Date?
+
+    /// No footer at all: a plain message's time is on its name line, and the later messages of a run
+    /// carry none (2026-12-25).
+    static let blank = MetaChrome(timeText: "", edited: false, tick: .none, bornAt: nil, expiresAt: nil)
+    var isBlank: Bool { timeText.isEmpty && !edited && views == nil && signature == nil && replies == nil
+        && tick == .none && expiresAt == nil }
+    /// Says something besides the time, so it is drawn on the later messages of a plain run too.
+    var saysMore: Bool { edited || views != nil || signature != nil || replies != nil || tick != .none || expiresAt != nil }
 }
 
 /// What sits inside the bubble. Phase 1 renders text, jumbomoji and the tombstone; the media and
@@ -620,6 +631,16 @@ struct BubbleRow: Equatable {
     /// Sent with Invisible Ink (owner 2026-11-29, fx "ink"): the words are under dust until rubbed
     /// (`InkCoverView`). Text bubbles only.
     var ink: Bool = false
+    /// Someone else's message in a plain chat (owner 2026-12-25, `MessageStyle`): the photo, name and
+    /// time head the run, the words and pictures sit on the page.
+    var plain: Bool = false
+    /// Mine in a plain chat: the bubble stays, in a soft tint with dark words (`SoftTint`).
+    var soft: Bool = false
+    /// A plain message drawn straight on the page. A plain poll, place, contact or article keeps a
+    /// card, because it is a card with buttons and not a message bubble.
+    var boxless: Bool { plain && fill == .clear }
+    /// My strong bubble, the one white ink is made for.
+    var strong: Bool { isMe && !soft }
 }
 
 /// The quotes bar's content: the count and up to three quoting channels' photos ("" = none).
@@ -677,6 +698,9 @@ struct CallRow: Equatable {
     /// Group call rows by someone else carry their face beside them (owner 2026-10-20).
     var callerName: String? = nil
     var callerPhoto: String? = nil
+    /// A plain chat (2026-12-25): theirs lines up with the plain messages, mine takes the soft tint's
+    /// dark words.
+    var plain: Bool = false
 }
 
 /// One row of the list. A message can carry a day separator and the unread divider ABOVE it — the
@@ -748,6 +772,8 @@ struct MessageRowModel: Equatable {
     /// surface with it.
     var onWallpaper: Bool
     var wallpaperBlur: WallpaperBlurState?
+    /// The chat draws its messages plain (2026-12-25): the unread line wears chevrons.
+    var plain: Bool = false
 }
 
 extension BubbleBody {

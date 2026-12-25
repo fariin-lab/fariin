@@ -399,6 +399,20 @@ struct BubblePlan {
     var articleFrame: CGRect? = nil
     /// A quoted sentence's white box ("Quote in chat", 11.7), drawn at `articleFrame`.
     var articleBox: ArticleQuoteBoxPlan? = nil
+    /// The reply line above a plain message's name, with the curve down to the photo (2026-12-25).
+    var plainReply: PlainReplyPlan? = nil
+}
+
+/// "Name  what they said" over a plain message (owner 2026-12-25). `frame` is in row coordinates,
+/// everything else in the frame's own.
+struct PlainReplyPlan {
+    var frame: CGRect
+    var face: CGRect
+    var label: CGRect
+    var attr: NSAttributedString
+    var thumb: CGRect?
+    /// The line from over the sender's photo (`from`) up and round to the small face (`to`).
+    var connector: (from: CGPoint, to: CGPoint)?
 }
 
 /// Where a picture style's picture is drawn: BUBBLE coordinates, reaching past the bubble's outline
@@ -444,6 +458,8 @@ struct DividerPlan {
     var label: CGRect
     var rightLine: CGRect
     var attr: NSAttributedString
+    /// Fading chevrons beside the words instead of lines (a plain chat, 2026-12-25).
+    var chevrons = false
 }
 
 struct CallPlan {
@@ -514,7 +530,7 @@ enum MessageRowLayout {
         }
         var divider: DividerPlan?
         if m.showsUnreadDivider {
-            var p = unreadDivider(width: width)
+            var p = unreadDivider(width: width, plain: m.plain)
             p.leftLine.origin.y += y + 8
             p.label.origin.y += y + 8
             p.rightLine.origin.y += y + 8
@@ -568,12 +584,16 @@ enum MessageRowLayout {
             contentHeight = bottom - p.capsule.minY + 12      // .padding(.vertical, 6)
             body = .notice(p)
         case .call(let c):
-            // A group call by someone else leaves the avatar column, as their messages do.
-            let col: CGFloat = c.callerName != nil ? BubbleMetrics.avatarSize + BubbleMetrics.avatarGap : 0
+            // A group call by someone else leaves the avatar column, as their messages do. In a
+            // plain chat it lines up with the plain messages, the photo at its top (2026-12-25).
+            let lane = c.plain && c.callerName != nil
+            let col: CGFloat = lane ? PlainMetrics.textX - contentX
+                : c.callerName != nil ? BubbleMetrics.avatarSize + BubbleMetrics.avatarGap : 0
             var p = call(c, originX: contentX + col, availableWidth: contentW - col, rowWidth: width)
             p.bubble.origin.y += y + 8                        // .padding(.top, 8)
             if col > 0 {
-                p.avatar = CGRect(x: contentX, y: p.bubble.maxY - BubbleMetrics.avatarSize,
+                p.avatar = CGRect(x: lane ? PlainMetrics.avatarX : contentX,
+                                  y: lane ? p.bubble.minY : p.bubble.maxY - BubbleMetrics.avatarSize,
                                   width: BubbleMetrics.avatarSize, height: BubbleMetrics.avatarSize)
             }
             contentHeight = p.bubble.height + 8
@@ -628,10 +648,249 @@ enum MessageRowLayout {
 
     private static func bubble(_ b: BubbleRow, originX: CGFloat, availableWidth: CGFloat,
                                rowWidth: CGFloat, topSpacing: CGFloat) -> BubbleResult {
+        b.plain ? plainMessage(b, rowWidth: rowWidth, topSpacing: topSpacing)
+                : bubbleBody(b, originX: originX, availableWidth: availableWidth,
+                             rowWidth: rowWidth, topSpacing: topSpacing)
+    }
+
+    // ── A plain message (owner 2026-12-25, `MessageStyle`) ──
+
+    /// The air a kind keeps between its bubble's edge and its content. A plain message has no
+    /// visible edge, so its box is laid out as ever and then moved up and left by this much: the
+    /// words land under the name, and nothing inside the box has to know.
+    private static func plainInset(_ b: BubbleRow) -> CGSize {
+        guard b.boxless else { return .zero }
+        switch b.body {
+        case .text, .jumbomoji: return CGSize(width: BubbleMetrics.hPad, height: BubbleMetrics.vPad)
+        case .tombstone: return CGSize(width: 14, height: 8)
+        case .file(let f): return CGSize(width: f.music != nil ? 12 : 13, height: 10)
+        case .voice: return CGSize(width: 13, height: 7)
+        default: return .zero          // a picture is flush with its box
+        }
+    }
+
+    /// How much of the box under the last thing drawn is empty, given back to the row.
+    private static func plainTail(_ b: BubbleRow, _ p: BubblePlan) -> CGFloat {
+        guard b.boxless, p.quoteBar == nil, !p.reactionsFreeform else { return 0 }
+        if !p.reactions.isEmpty { return 6 }                                      // `gapBelow`
+        if p.mediaPlan?.caption != nil || p.albumPlan?.caption != nil { return 10 }   // `captionBlock`
+        return plainInset(b).height
+    }
+
+    /// Reply line, then photo · name · mark · tag · time, then the forwarded line, then the message
+    /// itself with no bubble. The message is planned by `bubbleBody` like any other, with the parts
+    /// this header draws taken off it, so every kind keeps ONE set of measurements.
+    private static func plainMessage(_ b: BubbleRow, rowWidth: CGFloat, topSpacing: CGFloat) -> BubbleResult {
+        let lane = b.sender.map { !$0.nameOnly } ?? false
+        let x = lane ? PlainMetrics.textX : PlainMetrics.margin
+        let right = max(x + 1, rowWidth - PlainMetrics.margin)
+        let w = right - x
+        let head = b.sender?.showsName == true
+        var y = topSpacing
+
+        // The reply line. Its curve is finished below, once the photo's place is known.
+        var reply: PlainReplyPlan?
+        if let q = b.quote {
+            reply = plainReply(q, x: x, y: y, width: w)
+            y = (reply?.frame.maxY ?? y) + PlainMetrics.replyToName
+        }
+
+        // The name line.
+        var avatar: CGRect?, name: CGRect?, mark: CGRect?, chipRect: CGRect?, metaRow: CGRect?
+        var nameAttr: NSAttributedString?
+        let chip = head ? roleChip(b) : nil
+        if head, let s = b.sender {
+            let attr = NSAttributedString(string: s.name, attributes: [
+                .font: BubbleMetrics.senderNameFont,
+                .foregroundColor: s.nameOnly ? BubblePalette.receivedText : BubblePalette.senderColor(s.colorSeed)])
+            let one = BubbleText.size(attr, width: .greatestFiniteMagnitude)
+            let meta = BubbleText.lineSize(BubbleText.meta(b.meta, isMe: false, color: BubblePalette.receivedMeta))
+            let tick: CGFloat = s.verified ? 4 + BubbleMetrics.verifiedSide : 0
+            // The time always keeps its room; a long name is cut, and the tag goes before the name is.
+            let room = max(0, w - meta.width - PlainMetrics.nameToMeta - tick)
+            let nameW = min(one.width, room)
+            name = CGRect(x: x, y: y, width: nameW, height: one.height)
+            nameAttr = attr
+            var end = x + nameW
+            if s.verified {
+                mark = CGRect(x: end + 4, y: y + (one.height - BubbleMetrics.verifiedSide) / 2,
+                              width: BubbleMetrics.verifiedSide, height: BubbleMetrics.verifiedSide)
+                end += tick
+            }
+            if let chip {
+                let chipW = min(chip.size.width, room - nameW - BubbleMetrics.roleGap)
+                if chipW >= BubbleMetrics.roleMinWidth {
+                    chipRect = CGRect(x: end + BubbleMetrics.roleGap, y: y + (one.height - chip.size.height) / 2,
+                                      width: chipW, height: chip.size.height)
+                    end += BubbleMetrics.roleGap + chipW
+                }
+            }
+            // On the name's own baseline.
+            metaRow = CGRect(x: end + PlainMetrics.nameToMeta,
+                             y: y + BubbleMetrics.senderNameFont.ascender - BubbleMetrics.metaFont.ascender,
+                             width: meta.width, height: meta.height)
+            if lane, s.showsAvatar {
+                // Centred between the name's caps and the first line of words.
+                let f = BubbleMetrics.senderNameFont
+                let centre = ((f.ascender - f.capHeight) + one.height + PlainMetrics.nameToText
+                              + BubbleMetrics.bodyFont.ascender) / 2
+                avatar = CGRect(x: PlainMetrics.avatarX, y: y + max(0, centre - BubbleMetrics.avatarSize / 2),
+                                width: BubbleMetrics.avatarSize, height: BubbleMetrics.avatarSize)
+            }
+            y += one.height
+        }
+        if let a = avatar, var r = reply {
+            // The frame grows left and down to hold the curve; what is inside it moves right.
+            let left = a.midX - PlainMetrics.connectorWidth / 2
+            let dx = r.frame.minX - left
+            r.face.origin.x += dx; r.label.origin.x += dx; r.thumb?.origin.x += dx
+            let bottom = max(r.frame.maxY, a.minY - PlainMetrics.connectorGap)
+            r.connector = (from: CGPoint(x: PlainMetrics.connectorWidth / 2,
+                                         y: a.minY - PlainMetrics.connectorGap - r.frame.minY),
+                           to: CGPoint(x: r.face.minX - 3.5, y: r.face.midY))
+            r.frame = CGRect(x: left, y: r.frame.minY, width: r.frame.maxX - left, height: bottom - r.frame.minY)
+            reply = r
+        }
+
+        // The forwarded line.
+        var fwdY: CGFloat = 0, fwdSize = CGSize.zero, fwdIconW: CGFloat = 0
+        if b.forwarded {
+            if head { y += BubbleMetrics.nameForwardGap }
+            fwdY = y
+            if fromInBubble(b) {
+                fwdSize = fwdFromSize(b, maxWidth: w)
+                y += fwdSize.height + BubbleMetrics.fwdBottomPad
+            } else {
+                let icon = UIImage(systemName: "arrowshape.turn.up.right.fill",
+                                   withConfiguration: forwardedIconConfig(b))
+                fwdIconW = ceil(icon?.size.width ?? 11)
+                let font = forwardedLineFont(b)
+                let words = ceil((b.forwardedLine as NSString).size(withAttributes: [.font: font]).width)
+                fwdSize = CGSize(width: min(fwdIconW + 3 + words, w), height: ceil(font.lineHeight))
+                y += fwdSize.height
+            }
+        }
+
+        // The message, without what the header above already says.
+        var inner = b
+        inner.sender = nil; inner.quote = nil
+        inner.forwarded = false; inner.forwardFrom = nil
+        if head || !b.meta.saysMore { inner.meta = .blank }
+        if head || b.forwarded || b.quote != nil { y += plainWords(b) ? PlainMetrics.nameToText : PlainMetrics.nameToBlock }
+        // Under a story card the box keeps its place: its own inset lines the words up with the picture.
+        let inset = b.storyReply == nil ? plainInset(b) : .zero
+        let originX = x - inset.width
+        var out = bubbleBody(inner, originX: originX,
+                             availableWidth: right + (b.wide ? 0 : inset.width) - originX,
+                             rowWidth: rowWidth, topSpacing: y - inset.height)
+        out.totalHeight = max(out.totalHeight - plainTail(b, out.plan), avatar?.maxY ?? 0)
+
+        let box = out.plan.bubble.origin
+        out.plan.avatar = avatar
+        out.plan.senderName = name
+        out.plan.senderNameAttr = nameAttr
+        out.plan.verifiedMark = mark
+        if let chip, let chipRect {
+            out.plan.roleChip = chipRect
+            out.plan.roleAttr = chip.attr
+            out.plan.roleTint = chip.tint
+        }
+        if let metaRow {
+            // In the box's own coordinates like every footer, so the clock laid over it follows.
+            out.plan.meta = metaRow.offsetBy(dx: -box.x, dy: -box.y)
+            out.plan.metaColor = BubblePalette.receivedMeta
+        } else if inner.meta.isBlank {
+            out.plan.meta = .zero
+        }
+        if b.forwarded, fromInBubble(b) {
+            placeFwdFrom(b, plan: &out.plan, x: x, y: fwdY, width: w, size: fwdSize)
+        } else if b.forwarded {
+            let ih = forwardedIconHeight(b)
+            out.plan.forwardedIcon = CGRect(x: x, y: fwdY + (fwdSize.height - ih) / 2, width: fwdIconW, height: ih)
+            out.plan.forwarded = CGRect(x: x + fwdIconW + 3, y: fwdY,
+                                        width: max(0, fwdSize.width - fwdIconW - 3), height: fwdSize.height)
+        }
+        if let r = reply {
+            out.plan.plainReply = r
+            // The tap's rect (`hitsQuote`): the words and the small face, not the curve.
+            let words = r.label.union(r.face).offsetBy(dx: r.frame.minX - box.x, dy: r.frame.minY - box.y)
+            out.plan.quote = words
+        }
+        // The Replies bar pads its own words; under a picture, which has no inset, it steps out by it.
+        if b.boxless, inset.width == 0, b.storyReply == nil, var bar = out.plan.quoteBar {
+            bar.origin.x -= BubbleMetrics.hPad
+            bar.size.width += BubbleMetrics.hPad
+            out.plan.quoteBar = bar
+        }
+        return out
+    }
+
+    /// Words (or a big emoji) sit close under the name; a picture, a file or a card needs more air.
+    private static func plainWords(_ b: BubbleRow) -> Bool {
+        guard b.storyReply == nil else { return false }
+        switch b.body {
+        case .text(let t): return t.linkPreview?.articleSentence == nil || t.linkPreview?.quotedArticle == nil
+        case .jumbomoji, .tombstone: return true
+        default: return false
+        }
+    }
+
+    /// The small face, the quoted person's name in their own colour, a tiny picture when there is
+    /// one, then their words in grey: one flowing text of at most two lines, its second line back
+    /// under the face.
+    private static func plainReply(_ q: QuoteChrome, x: CGFloat, y: CGFloat, width: CGFloat) -> PlainReplyPlan {
+        let nameFont = BubbleMetrics.senderNameFont
+        let textFont = UIFont.systemFont(ofSize: nameFont.pointSize)
+        let lead = PlainMetrics.replyFace + PlainMetrics.replyFaceGap
+        let para = NSMutableParagraphStyle()
+        para.firstLineHeadIndent = lead
+        para.baseWritingDirection = .leftToRight   // the face is on the left whatever the name's script
+        para.lineBreakMode = .byWordWrapping
+        let nameColor = q.authorUid.isEmpty ? BubblePalette.receivedText : BubblePalette.senderColor(q.authorUid)
+        let s = NSMutableAttributedString(string: q.authorLine, attributes: [
+            .font: nameFont, .foregroundColor: nameColor, .paragraphStyle: para])
+        s.append(NSAttributedString(string: "  ", attributes: [.font: textFont, .paragraphStyle: para]))
+
+        let lineH = ceil(max(nameFont.lineHeight, textFont.lineHeight))
+        var thumb: CGRect?
+        if q.thumb != .none {
+            // Only where it fits on the first line whole; a long name goes without.
+            // Measured bare: whether a measured width counts the indent or trailing spaces is not
+            // something to rely on, so neither is in it.
+            let name = BubbleText.size(NSAttributedString(string: q.authorLine, attributes: [.font: nameFont]),
+                                       width: .greatestFiniteMagnitude).width
+            let gap = ("\u{00A0}\u{00A0}" as NSString).size(withAttributes: [.font: textFont]).width
+            let at = lead + ceil(name + gap)
+            let side = PlainMetrics.replyThumb
+            if at + side + 4 < width {
+                thumb = CGRect(x: at, y: (lineH - side) / 2, width: side, height: side)
+                let hole = NSTextAttachment()
+                hole.image = UIImage()
+                hole.bounds = CGRect(x: 0, y: 0, width: side + 4, height: 1)
+                let space = NSMutableAttributedString(attachment: hole)
+                space.addAttributes([.font: textFont, .paragraphStyle: para],
+                                    range: NSRange(location: 0, length: space.length))
+                s.append(space)
+            }
+        }
+        let snippet = q.snippet.split(whereSeparator: \.isNewline).joined(separator: " ")
+        s.append(NSAttributedString(string: snippet, attributes: [
+            .font: textFont, .foregroundColor: UIColor.secondaryLabel, .paragraphStyle: para]))
+
+        let h = min(max(lineH, BubbleText.size(s, width: width).height), lineH * 2)
+        return PlainReplyPlan(frame: CGRect(x: x, y: y, width: width, height: h),
+                              face: CGRect(x: 0, y: (lineH - PlainMetrics.replyFace) / 2,
+                                           width: PlainMetrics.replyFace, height: PlainMetrics.replyFace),
+                              label: CGRect(x: 0, y: 0, width: width, height: h),
+                              attr: s, thumb: thumb, connector: nil)
+    }
+
+    private static func bubbleBody(_ b: BubbleRow, originX: CGFloat, availableWidth: CGFloat,
+                                   rowWidth: CGFloat, topSpacing: CGFloat) -> BubbleResult {
         // A bubble style brings its own text colour, so a pastel keeps dark, readable words.
         let styledText = b.textHex.map { BubblePalette.hex(UInt32(truncatingIfNeeded: $0)) }
         let textColor: UIColor = styledText ?? (b.isMe ? BubblePalette.myText : BubblePalette.receivedText)
-        let metaColor: UIColor = styledText?.withAlphaComponent(0.8) ?? (b.isMe ? BubblePalette.myMeta : BubblePalette.receivedMeta)
+        let metaColor: UIColor = b.soft ? BubblePalette.receivedMeta : styledText?.withAlphaComponent(0.8) ?? (b.isMe ? BubblePalette.myMeta : BubblePalette.receivedMeta)
         // The group-mention tint. `.accentColor` in the SwiftUI bubble, which in this app is
         // `.primary` — see the note on BubblePalette.accent.
         let accent = BubblePalette.accent
@@ -664,7 +923,10 @@ enum MessageRowLayout {
         // two are the same number; in Stage Manager they are not.
         // A channel post is wider than a chat bubble but leaves a gap on the right (owner 2026-10-29,
         // second look: edge to edge read as a wall). Left-aligned, 44 pt short of the column.
-        let maxBubble = b.wide ? max(1, columnW - 44) : min(BubbleMetrics.maxBubbleWidth(in: rowWidth), columnW)
+        // Plain words use the whole column (2026-12-25): with no bubble there is nothing to keep narrow.
+        let plainWide: Bool = { if b.boxless, case .text = b.body { return true } else { return false } }()
+        let maxBubble = b.wide ? max(1, columnW - 44)
+            : plainWide ? columnW : min(BubbleMetrics.maxBubbleWidth(in: rowWidth), columnW)
         // ⛔ A PICTURE STYLE (owner 2026-11-07, `PictureStyles`): text bubbles only. The bubble rect
         // stays the bubble's own OUTLINE; the picture's art reaches past it by `art` on each side,
         // so the outline is set in by that much and the words sit inside by `textInsets` (SPEC 6).
@@ -806,7 +1068,7 @@ enum MessageRowLayout {
             isTombstone = true
             bodyAttr = NSAttributedString(string: words, attributes: [
                 .font: UIFont.italicSystemFont(ofSize: 15),
-                .foregroundColor: (b.isMe ? UIColor.white.withAlphaComponent(0.72)
+                .foregroundColor: (b.strong ? UIColor.white.withAlphaComponent(0.72)
                                           : UIColor.secondaryLabel.withAlphaComponent(0.85))])
             bodySize = BubbleText.size(bodyAttr, width: max(1, maxContent - 18))
         case .pill(let p) where p.onceRing != nil:
@@ -1068,6 +1330,7 @@ enum MessageRowLayout {
         let sentenceBox = linkCard?.articleSentence != nil && linkCard?.quotedArticle != nil
         let cardBelow = !sentenceBox && (linkCard?.url.hasPrefix("fariin-quote://") == true || linkCard?.shape == .article)
         if cardBelow || linkCard?.quotedArticle != nil { metaOwnLine = true }
+        if b.meta.isBlank { metaOwnLine = false }   // no footer, so no line for it (2026-12-25)
         if metaOwnLine { contentW = max(contentW, metaSize.width) }
         // Sharing the last line, the bubble widens until that line and the footer both fit — the
         // reference app's `contentWidth + statusWidth`. `build` already checked it is within the cap.
@@ -1398,7 +1661,7 @@ enum MessageRowLayout {
                         // On the solid accent pill of mine (see `ReactionChipView.configure`), the page
                         // colour: the accent is `.label`, black in light mode and WHITE in dark, so a
                         // fixed white number vanished on it in dark mode (owner 2026-10-30).
-                        .foregroundColor: chip.mine ? (inside && !b.isMe ? UIColor.systemBackground : BubblePalette.accent)
+                        .foregroundColor: chip.mine ? (inside && !b.strong ? UIColor.systemBackground : BubblePalette.accent)
                                                     : UIColor.secondaryLabel]))
                 }
                 return (s, chip.mine, chip.faces)   // the faces on pictures too (owner, 2026-09-27)
@@ -1444,7 +1707,8 @@ enum MessageRowLayout {
                 // 5pt to the left), 12pt under the text, and 10pt above the bubble's edge.
                 // A caption's text sits 12 in (`captionBlock`), so its pills and time do too.
                 // A picture style's words sit further in (clear of its corner art); the pills follow them.
-                let padH: CGFloat = (captioned || bareWithBar) ? 12 : (plan.picture != nil ? plan.text.minX : BubbleMetrics.hPad)
+                // A plain message's pills start where its own content does (2026-12-25).
+                let padH: CGFloat = b.boxless ? plainInset(b).width : (captioned || bareWithBar) ? 12 : (plan.picture != nil ? plan.text.minX : BubbleMetrics.hPad)
                 // Measured from the old bubble bottom, which already sits `vPad` under the text:
                 // 3 - vPad puts the pills 3pt under the last line. A picture style's bubble may sit
                 // further under its words (its inset plus the height it grew to its corners), so
@@ -1454,7 +1718,7 @@ enum MessageRowLayout {
                 // bottom edge (owner 2026-11-07, "tucking quote bubble").
                 let cardLast = (plan.linkPlan?.card.maxY ?? 0) > plan.text.maxY && plan.linkPlan?.join == nil
                 // Under a bare picture there is no text inset to take back: 8pt clear of the picture.
-                let gapAbove: CGFloat = bareWithBar ? 8 : (cardLast ? 10 : 3) - bottomInset
+                let gapAbove: CGFloat = bareWithBar ? 8 : (cardLast ? 10 : b.boxless ? 6 : 3) - bottomInset
                 // ⛔ AND A GAP BELOW IT, WHICH THERE WAS NOT — owner, 2026-09-23: "react badge is
                 // touching bubble bottom angle".
                 //
@@ -1650,7 +1914,7 @@ enum MessageRowLayout {
                 // not answer it. The real cause was the pill sitting ONE POINT off the bubble’s bottom
                 // edge, which `gapBelow` above now fixes. Two faults in one screenshot, and the
                 // alignment change was my wrong guess at the first of them.
-                plan.reactionsOnMyBubble = b.isMe
+                plan.reactionsOnMyBubble = b.strong   // the soft tint takes the ordinary pills (2026-12-25)
                 // Sat on `gapBelow` rather than centred in the band. Centring split the two gaps
                 // evenly, which is how a deliberate 2 above and 10 below became 6 and 6. The last row
                 // sits there; earlier rows stack above it.
@@ -2061,7 +2325,7 @@ enum MessageRowLayout {
     /// filled with. nil when the name is not inside this bubble or the sender has no role. 1:1 rows
     /// never carry a sender, so never a chip.
     private static func roleChip(_ b: BubbleRow) -> (attr: NSAttributedString, size: CGSize, tint: UIColor)? {
-        guard nameInBubble(b), let s = b.sender, let role = s.role, !role.isEmpty else { return nil }
+        guard b.plain || nameInBubble(b), let s = b.sender, let role = s.role, !role.isEmpty else { return nil }
         // The colour picked for the tag (owner 2026-10-28: it showed everywhere but here); a tag
         // with none keeps the sender's name colour.
         let color = GroupRole.rgb(s.roleColor).map { v in
@@ -2185,15 +2449,17 @@ enum MessageRowLayout {
             footerColor = BubblePalette.metaOnMedia
             let r = floatingMeta(BubbleText.meta(b.meta, isMe: b.isMe, color: BubblePalette.metaOnMedia),
                                  over: mediaRect)
-            plan.metaCapsule = r.capsule
-            metaRect = r.text
+            // Nothing to say, no capsule (a plain message's time is beside the name, 2026-12-25).
+            let blank = b.meta.isBlank
+            plan.metaCapsule = blank ? nil : r.capsule
+            metaRect = blank ? .zero : r.text
             // 2026-10-18 (owner): a sticker I MADE is a cut-out photo that fills its box to the
             // bottom, so the time and the reaction sat on the face. They go on a line under it; the
             // reaction follows the time (see the sticker branch in `decorations`). Pack art has its
             // own clear margin and keeps the footer where it was.
             // 2026-10-21 (owner, the new .tgs packs: "reaction badge and time overlapping"): those
             // fill their whole square to the bottom too, so EVERY sticker's footer goes under it.
-            if m.kind == .sticker, b.quote == nil {
+            if m.kind == .sticker, b.quote == nil, !blank {
                 let dy = mediaRect.maxY + 4 - r.capsule.minY
                 plan.metaCapsule = r.capsule.offsetBy(dx: 0, dy: dy)
                 metaRect = r.text.offsetBy(dx: 0, dy: dy)
@@ -2397,8 +2663,8 @@ enum MessageRowLayout {
             footerColor = BubblePalette.metaOnMedia
             let r = floatingMeta(BubbleText.meta(b.meta, isMe: b.isMe, color: BubblePalette.metaOnMedia),
                                  over: grid)
-            plan.metaCapsule = r.capsule
-            metaRect = r.text
+            plan.metaCapsule = b.meta.isBlank ? nil : r.capsule
+            metaRect = b.meta.isBlank ? .zero : r.text
         }
 
         let bubbleRect = CGRect(x: b.isMe ? (columnX + columnW - bubbleW) : columnX,
@@ -2447,7 +2713,7 @@ enum MessageRowLayout {
             .font: UIFont.systemFont(ofSize: 15, weight: .medium), .foregroundColor: textColor])
         let sizeAttr = NSAttributedString(string: f.sizeLabel, attributes: [
             .font: UIFont.systemFont(ofSize: 12),
-            .foregroundColor: b.isMe ? UIColor.white.withAlphaComponent(0.8) : UIColor.secondaryLabel])
+            .foregroundColor: b.strong ? UIColor.white.withAlphaComponent(0.8) : UIColor.secondaryLabel])
         let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: metaColor)
         let metaSize = BubbleText.lineSize(metaAttr)
 
@@ -2625,7 +2891,8 @@ enum MessageRowLayout {
         var metaOwnLine = true
         if let cap = mu.caption {
             let built = BubbleText.build(cap, meta: b.meta, isMe: b.isMe, textColor: textColor,
-                                         accent: accent, textAvail: contentW)
+                                         accent: accent, textAvail: contentW,
+                                         linkColor: b.soft ? textColor : nil)
             let size = BubbleText.size(built.body, width: contentW)
             let top = innerY + 6
             captionRect = CGRect(x: hPad, y: top, width: contentW, height: size.height)
@@ -3826,7 +4093,7 @@ enum MessageRowLayout {
         let metaSize = BubbleText.lineSize(metaAttr)
         let metaRect = CGRect(x: bubbleW - pad - metaSize.width, y: innerY,
                               width: metaSize.width, height: metaSize.height)
-        innerY = metaRect.maxY + 10
+        innerY = b.meta.isBlank ? metaRect.minY : metaRect.maxY + 10
 
         if c.canMessage {
             let attr = NSAttributedString(string: "message", attributes: [
@@ -4097,10 +4364,11 @@ enum MessageRowLayout {
                                      metaAttr: NSAttributedString, row b: BubbleRow,
                                      textColor: UIColor, accent: UIColor,
                                      bubbleW: CGFloat, top: CGFloat) -> CaptionResult {
-        let inset: CGFloat = 12
+        let inset: CGFloat = b.boxless ? 0 : 12   // plain: level with the picture's edge (2026-12-25)
         let avail = max(1, bubbleW - inset * 2)
         let built = BubbleText.build(caption, meta: meta, isMe: b.isMe, textColor: textColor,
-                                     accent: accent, textAvail: avail)
+                                     accent: accent, textAvail: avail,
+                                     linkColor: b.soft ? textColor : nil)
         let size = BubbleText.size(built.body, width: avail)
         let metaSize = BubbleText.lineSize(metaAttr)
         let textTop = top + 8
@@ -4136,7 +4404,7 @@ enum MessageRowLayout {
                                       meta: MetaChrome, metaAttr: NSAttributedString, row b: BubbleRow,
                                       textColor: UIColor, accent: UIColor,
                                       bubbleW: CGFloat, top: CGFloat) -> QuotedCaptionResult {
-        let inset: CGFloat = 12
+        let inset: CGFloat = b.boxless ? 0 : 12
         let avail = max(1, bubbleW - inset * 2)
         var y = top + 8
         var textRect: CGRect?
@@ -4144,7 +4412,8 @@ enum MessageRowLayout {
         var links: [BubbleText.LinkRun] = []
         if let caption, !caption.text.isEmpty {
             let built = BubbleText.build(caption, meta: meta, isMe: b.isMe, textColor: textColor,
-                                         accent: accent, textAvail: avail)
+                                         accent: accent, textAvail: avail,
+                                         linkColor: b.soft ? textColor : nil)
             let size = BubbleText.size(built.body, width: avail)
             textRect = CGRect(x: inset, y: y, width: avail, height: size.height)
             attr = built.body
@@ -4770,10 +5039,21 @@ enum MessageRowLayout {
         }
     }
 
-    private static func unreadDivider(width: CGFloat) -> DividerPlan {
+    private static func unreadDivider(width: CGFloat, plain: Bool = false) -> DividerPlan {
         let attr = NSAttributedString(string: "Unread Messages", attributes: [
-            .font: BubbleMetrics.noticeFont, .foregroundColor: BubblePalette.accent])
+            .font: BubbleMetrics.noticeFont,
+            .foregroundColor: plain ? UIColor.secondaryLabel : BubblePalette.accent])
         let size = BubbleText.size(attr, width: width)
+        if plain {
+            // The words between two short rows of chevrons that fade outwards (2026-12-25).
+            let trail = PlainMetrics.chevronTrail
+            let x = (width - size.width) / 2, top = (size.height - trail.height) / 2
+            return DividerPlan(
+                leftLine: CGRect(x: x - 14 - trail.width, y: top, width: trail.width, height: trail.height),
+                label: CGRect(x: x, y: 0, width: size.width, height: size.height),
+                rightLine: CGRect(x: x + size.width + 14, y: top, width: trail.width, height: trail.height),
+                attr: attr, chevrons: true)
+        }
         let inset = BubbleMetrics.rowMargin
         let gap: CGFloat = 8
         let lineW = max(0, (width - inset * 2 - size.width - gap * 2) / 2)
@@ -4793,13 +5073,14 @@ enum MessageRowLayout {
 
     private static func call(_ c: CallRow, originX: CGFloat, availableWidth: CGFloat,
                              rowWidth: CGFloat) -> CallPlan {
+        let strong = c.mine && !c.plain   // the white ink is for the strong bubble only (2026-12-25)
         let statusAttr = NSAttributedString(string: c.status, attributes: [
             .font: UIFont.systemFont(ofSize: 16, weight: .semibold),
             // A Focus-silenced call is grey, as the reference draws it.
-            .foregroundColor: c.mine ? UIColor.white : (c.silenced ? UIColor.secondaryLabel : UIColor.label)])
+            .foregroundColor: strong ? UIColor.white : (c.silenced ? UIColor.secondaryLabel : UIColor.label)])
         let detailAttr = NSAttributedString(string: c.detail, attributes: [
             .font: UIFont.systemFont(ofSize: 13),
-            .foregroundColor: c.mine ? UIColor.white.withAlphaComponent(0.75) : UIColor.secondaryLabel])
+            .foregroundColor: strong ? UIColor.white.withAlphaComponent(0.75) : UIColor.secondaryLabel])
 
         let discSize: CGFloat = 34
         let hPad: CGFloat = 14, gap: CGFloat = 11
@@ -4820,8 +5101,8 @@ enum MessageRowLayout {
         let top = (bubbleH - stackH) / 2
 
         let iconColor: UIColor = c.silenced ? .secondaryLabel
-            : c.missedIncoming ? .systemRed : (c.mine ? .white : BubblePalette.accent)
-        let discColor: UIColor = c.mine ? UIColor.white.withAlphaComponent(0.22)
+            : c.missedIncoming ? .systemRed : (strong ? .white : BubblePalette.accent)
+        let discColor: UIColor = strong ? UIColor.white.withAlphaComponent(0.22)
             : c.silenced ? UIColor.secondaryLabel.withAlphaComponent(0.14)
             : (c.missedIncoming ? UIColor.systemRed.withAlphaComponent(0.14)
                                 : BubblePalette.accent.withAlphaComponent(0.14))
@@ -4848,6 +5129,7 @@ extension BubblePlan {
         // owner 2026-10-25: the tag chip was missing here, so under the unread line or a date pill
         // it stayed at the row's top, over the divider, while the name it sits beside moved down.
         roleChip?.origin.y += dy
+        plainReply?.frame.origin.y += dy
         forwarded?.origin.y += dy
         forwardedIcon?.origin.y += dy
         failBadge?.origin.y += dy

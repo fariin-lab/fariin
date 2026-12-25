@@ -384,6 +384,10 @@ enum ChatWallpapers {
 @Observable final class WallpaperStore {
     static let shared = WallpaperStore()
     private(set) var version = 0
+    /// Bubbles, plain messages, or Auto (owner 2026-12-25, `MessageStyle`). Kept here because the
+    /// style decides whether a chat's wallpaper is drawn, and everything that draws one already
+    /// follows `version`: a switch in Settings reaches every open chat at once.
+    private(set) var messageStyle = MessageStyle.stored
     private(set) var libraryIds: [String]                       // user-imported photo ids, newest FIRST
     @ObservationIgnored private var cache: [String: ChatWallpaper] = [:]
     /// ⛔ BOUNDED (perf audit 2026-11-11 S6). A plain dictionary kept every library photo anyone
@@ -440,6 +444,26 @@ enum ChatWallpapers {
         loadPairs()
     }
 
+    // MARK: - Message style (owner 2026-12-25)
+
+    func setMessageStyle(_ s: MessageStyle) {
+        guard s != messageStyle else { return }
+        messageStyle = s
+        UserDefaults.standard.set(s.rawValue, forKey: MessageStyle.key)
+        version &+= 1
+    }
+
+    /// Does this chat draw its messages plain? Auto follows the chat's own page: a wallpaper keeps
+    /// the bubbles. The official Fariin chat is made of its own cards and keeps them.
+    func isPlain(_ cid: String) -> Bool {
+        if OfficialChannel.isOfficial(cid) { return false }
+        switch messageStyle {
+        case .bubbles: return false
+        case .plain: return true
+        case .auto: return !hasChosenWallpaper(for: cid)
+        }
+    }
+
     // MARK: - Active wallpaper (per chat)
 
     /// Is there anything behind this chat's messages other than the plain app background?
@@ -450,7 +474,12 @@ enum ChatWallpapers {
     /// "no wallpaper" would give a chat two different bubble treatments for two things the user
     /// picked from the same screen.
     func hasWallpaper(for cid: String) -> Bool {
-        let w = wallpaper(for: cid)
+        // `isPlain` first: Plain hides every wallpaper, and Auto is only plain where there is none.
+        !isPlain(cid) && hasChosenWallpaper(for: cid)
+    }
+
+    private func hasChosenWallpaper(for cid: String) -> Bool {
+        let w = chosenWallpaper(for: cid)
         // A photo whose file is gone draws as the plain page, so it is no wallpaper here either.
         if case .photo(let id) = w { return photoExists(id) }
         return w != .none
@@ -460,7 +489,14 @@ enum ChatWallpapers {
         imageCache.object(forKey: id as NSString) != nil || FileManager.default.fileExists(atPath: Self.libraryURL(id).path)
     }
 
+    /// The wallpaper this chat DRAWS: the chosen one, or none while its messages are plain.
     func wallpaper(for cid: String) -> ChatWallpaper {
+        messageStyle == .plain ? .none : chosenWallpaper(for: cid)
+    }
+
+    /// The wallpaper picked for this chat, drawn or not. The picker and the chat colour's Auto read
+    /// this one, so turning Plain on and off loses nothing and never changes the chat's colour.
+    func chosenWallpaper(for cid: String) -> ChatWallpaper {
         // ⛔ THE FARIIN CHAT NEVER HAS A WALLPAPER — owner, 2026-09-29: "change the wallpaper in
         // Settings and Fariin changes too; the official chat never uses a wallpaper, always the
         // default light/dark". It fell back to the all-chats default like any chat. Answered here,

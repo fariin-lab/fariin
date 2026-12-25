@@ -208,7 +208,7 @@ enum ChatColors {
             // wallpaper's pairing, so a photo in this chat drew the bubbles in the colour of a theme
             // the chat was not even showing (pink, his screenshot). It stops at a colour he chose in
             // Settings, or the app's blue. A colour chosen for this chat never reaches here.
-            if let c = walls.wallpaper(for: cid).pairedColor { return c }
+            if let c = walls.chosenWallpaper(for: cid).pairedColor { return c }
             return globalChosenColor
         }
         // A group or channel does not take the Settings wallpaper (owner 2026-11-09), so not its

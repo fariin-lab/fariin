@@ -231,7 +231,14 @@ final class MessageRowCell: UICollectionViewCell {
         return (picture, box.convert(box.bounds, to: view), color)
     }
 
+    /// What a long press lifts of a plain message, in the row's coordinates (2026-12-25).
+    var plainLiftRect: CGRect? { rowView.plainLiftRect }
+    /// The whole row's view: a plain message is copied from here, because its name line is outside
+    /// the bubble box and a copy of the box stops at the box's edge.
+    var liftHost: UIView { rowView }
+
     var liftFrameInWindow: CGRect {
+        if let r = rowView.plainLiftRect { return rowView.convert(r, to: nil) }
         var rect = rowView.liftTarget.frame
         if let p = rowView.plan, case .bubble(let b) = p.body, !b.reactions.isEmpty {
             rect = b.reactions.reduce(rect) { $0.union($1) }

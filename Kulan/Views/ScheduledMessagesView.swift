@@ -183,6 +183,11 @@ struct ScheduledMessagesView: View {
         _ = w.version
         return w.hasWallpaper(for: cid)
     }
+    /// The chat's message style (owner 2026-12-25): these rows look as they will once sent.
+    private var isPlain: Bool {
+        _ = WallpaperStore.shared.version
+        return WallpaperStore.shared.isPlain(cid)
+    }
     private var chatColor: ChatColorSpec? {
         _ = ChatColorStore.shared.version
         _ = WallpaperStore.shared.version
@@ -743,12 +748,13 @@ struct ScheduledMessagesView: View {
         ctx.clampTimeToNow = false
         // Not posted yet (owner 2026-11-30, build 1282): no views eye, Reply bar or share arrow.
         ctx.notPostedYet = true
+        ctx.plain = isPlain
         return ctx
     }
 
     /// Everything a row's drawing depends on beyond the message itself.
     private var lookKey: String {
-        [dark ? "d" : "l", onWallpaper ? "w" : "p", chatColor?.stored ?? "-", look.token,
+        [dark ? "d" : "l", onWallpaper ? "w" : "p", isPlain ? "plain" : "-", chatColor?.stored ?? "-", look.token,
          look.isChannel ? "c" : (look.isGroup ? "g" : "1"), look.stylesOff ? "s0" : "s1"].joined(separator: "|")
     }
 

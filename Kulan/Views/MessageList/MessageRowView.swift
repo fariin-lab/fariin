@@ -879,7 +879,7 @@ final class MessageRowView: UIView {
     /// (owner 2026-10-23: the bubble slid over a photo that stayed put). A story reply's caption,
     /// bar and card ride too (owner 2026-10-27: only the text bubble moved, the card stayed put).
     var swipeRiders: [UIView] {
-        liftOverlays + [avatarView, storyReplyView].compactMap { $0 }.filter { !$0.isHidden }
+        liftOverlays + [avatarView, storyReplyView, plainReplyView].compactMap { $0 }.filter { !$0.isHidden }
     }
     private var albumView: AlbumBubbleView?
     private var fileView: FileBubbleView?
@@ -898,6 +898,8 @@ final class MessageRowView: UIView {
     private var pillView: PillBubbleView?
     private var sendingSpinner: UIImageView?
     private var quoteView: BubbleQuoteView?
+    /// The reply line over a plain message (2026-12-25).
+    private var plainReplyView: PlainReplyLineView?
     private var avatarView: RowAvatarView?
     private var senderLabel: UILabel?
     private var verifiedView: UIImageView?
@@ -1279,6 +1281,7 @@ final class MessageRowView: UIView {
         forwardFromView?.isHidden = true
         failBadge?.isHidden = true
         storyReplyView?.isHidden = true
+        plainReplyView?.isHidden = true
     }
 
     private func applyHeader(_ p: RowPlan, dark: Bool) {
@@ -1303,7 +1306,7 @@ final class MessageRowView: UIView {
             host.addSubview(l); host.addSubview(r); host.addSubview(lab)
             dividerLeft = l; dividerRight = r; dividerLabel = lab
         }
-        let line = BubblePalette.accent.withAlphaComponent(0.3)
+        let line = d.chevrons ? UIColor.clear : BubblePalette.accent.withAlphaComponent(0.3)
         dividerLeft?.isHidden = false; dividerRight?.isHidden = false; dividerLabel?.isHidden = false
         dividerLeft?.backgroundColor = line
         dividerRight?.backgroundColor = line
@@ -1311,6 +1314,16 @@ final class MessageRowView: UIView {
         dividerRight?.frame = d.rightLine
         dividerLabel?.attributedText = d.attr
         dividerLabel?.frame = d.label
+        for (host, start) in [(dividerLeft, false), (dividerRight, true)] {
+            var trail = host?.subviews.first as? ChevronTrailView
+            if d.chevrons, trail == nil, let host {
+                let t = ChevronTrailView(frame: CGRect(origin: .zero, size: PlainMetrics.chevronTrail))
+                t.strongAtStart = start
+                host.addSubview(t)
+                trail = t
+            }
+            trail?.isHidden = !d.chevrons
+        }
     }
 
     private func applyCheckbox(_ m: MessageRowModel, _ p: RowPlan) {
@@ -1596,7 +1609,11 @@ final class MessageRowView: UIView {
         // Frame first: the moving custom emoji are placed in the label's own size (owner 2026-11-28).
         bodyLabel.frame = b.text
         bodyLabel.attributedText = emojiGlyphs.apply(b.bodyAttr, to: bodyLabel)
-        metaLabel.attributedText = BubbleText.meta(metaChrome(m), isMe: isMe(m), color: b.metaColor,
+        // A plain message's time sits on the page, in the page's own ink: an article card turns its
+        // box light or dark for itself (`applyArticle`), and that must not reach the time (2026-12-25).
+        let onPage: Bool = { if case .bubble(let r) = m.content { return r.plain } else { return false } }()
+        let metaInk = onPage ? b.metaColor.resolvedColor(with: traitCollection) : b.metaColor
+        metaLabel.attributedText = BubbleText.meta(metaChrome(m), isMe: isMe(m), color: metaInk,
                                                    solidTicks: b.mediaPlan?.metaCapsule != nil
                                                        || b.albumPlan?.metaCapsule != nil)
         // Theirs SPINS while a message is in flight (`isAnimated: true` on the sending indicator,
@@ -1621,6 +1638,7 @@ final class MessageRowView: UIView {
         liftArticle(b)
         applyTombstone(b)
         applyQuote(b, model: m, cid: cid)
+        applyPlainReply(b, model: m, cid: cid)
         applySender(b, model: m)
         applyForwarded(b, model: m)
         applyReactions(b)
@@ -2129,8 +2147,19 @@ final class MessageRowView: UIView {
         defer { CATransaction.commit() }
         // ⚠️ THE SAME SHAPE AS THE FILL ABOVE, and it has to stay that way: this masks the rim, so
         // a mismatch draws a stroke that does not follow the bubble it belongs to.
-        let path = (b.isCapsule ? BubbleShape.capsulePath(b.bubble.size)
+        let path: CGPath
+        if b.fill == .clear, let pic = b.mediaPlan?.media ?? b.albumPlan?.grid,
+           let words = b.mediaPlan?.caption ?? b.albumPlan?.caption {
+            // A plain picture with a caption (2026-12-25): there is no bubble round the two, so the
+            // picture keeps its own four corners and the words under it are not cut at all.
+            let p = BubbleShape.path(pic.size, b.radii, continuous: true)
+            p.apply(CGAffineTransform(translationX: pic.minX, y: pic.minY))
+            p.append(UIBezierPath(rect: words))
+            path = p.cgPath
+        } else {
+            path = (b.isCapsule ? BubbleShape.capsulePath(b.bubble.size)
                                 : BubbleShape.path(b.bubble.size, b.radii, continuous: true)).cgPath
+        }
         // Same shape: leave it, and any reaction growth easing it, alone. A new shape (a reused row)
         // drops a growth left from the last message, as the fresh layer used to.
         if mask.path != path {
@@ -2168,6 +2197,21 @@ final class MessageRowView: UIView {
         v.apply(inner)
     }
 
+    private func applyPlainReply(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
+        guard let p = b.plainReply, case .bubble(let row) = m.content, let q = row.quote else {
+            plainReplyView?.isHidden = true
+            return
+        }
+        let v = plainReplyView ?? {
+            let v = PlainReplyLineView(); addSubview(v); plainReplyView = v; return v
+        }()
+        v.isHidden = false
+        // Bounds and center, like the box: a repaint can land mid-swipe (`swipeRiders`).
+        v.bounds = CGRect(origin: .zero, size: p.frame.size)
+        v.center = CGPoint(x: p.frame.midX, y: p.frame.midY)
+        v.configure(q, plan: p, cid: cid)
+    }
+
     /// How far the sender's photo is away from its planned place (see
     /// `MessageListController.pinRunAvatars`); 0 = where the plan put it.
     private(set) var avatarLift: CGFloat = 0
@@ -2203,7 +2247,8 @@ final class MessageRowView: UIView {
 
     private func applySender(_ b: BubblePlan, model m: MessageRowModel) {
         // A name-only sender (a channel's quote post) has no photo (owner 2026-11-07).
-        if case .bubble(let row) = m.content, row.sender?.nameOnly != true { runSender = row.sender } else { runSender = nil }
+        // A plain message's photo heads its run and stays there (2026-12-25): nothing to pin.
+        if case .bubble(let row) = m.content, row.sender?.nameOnly != true, !row.plain { runSender = row.sender } else { runSender = nil }
         runPhotoKey = nil
         if let rect = b.avatar, case .bubble(let row) = m.content, let s = row.sender {
             let v = avatarView ?? {
@@ -2578,7 +2623,8 @@ final class MessageRowView: UIView {
             // inside a still-large dark outline). The media view is clipped by the bubble's path
             // (`bubbleMask`), set at the FINAL size; its frame eased but the mask did not, so the
             // card snapped while the rim eased. The mask's path now eases from the old shape.
-            if let mv = mediaView, !mv.isHidden, let m = mv.layer.mask as? CAShapeLayer {
+            // (Not a plain picture's: that mask is the picture's own shape and does not grow, 2026-12-25.)
+            if nb.fill != .clear, let mv = mediaView, !mv.isHidden, let m = mv.layer.mask as? CAShapeLayer {
                 let from = nb.isCapsule ? BubbleShape.capsulePath(old.bubble.size)
                                         : BubbleShape.path(old.bubble.size, nb.radii, continuous: true)
                 add(m, "path", from.cgPath)
@@ -2604,7 +2650,8 @@ final class MessageRowView: UIView {
             if riders.contains(where: { $0 === v }) || v.frame.maxY <= nb.bubble.minY + 1 {
                 dy = topDY
             } else if v === avatarView {
-                dy = bottomDY
+                // Beside the first line in a plain chat, on the bubble's bottom edge otherwise.
+                if case .bubble(let row)? = model?.content, row.plain { dy = topDY } else { dy = bottomDY }
             } else {
                 continue
             }
@@ -3384,7 +3431,17 @@ final class MessageRowView: UIView {
         // box's shape is a grey rectangle. The reference app tints the art itself instead. Here the
         // art dims in its own outline (cut-out, pack art, the 22% video sticker corners, the
         // emoji's glyphs), on the same 0.4 / 0.8 / 0.4 timing as the bubble flash below.
-        if b.fill == .clear {
+        // A plain message's words, picture or file flash in the shape of the box round them: there is
+        // room to spare on every side, and dimming a whole paragraph instead reads as a glitch.
+        var boxed = false
+        if case .bubble(let row)? = model?.content, row.boxless {
+            switch row.body {
+            case .jumbomoji: break
+            case .media(let mb): boxed = mb.kind != .sticker
+            default: boxed = true
+            }
+        }
+        if b.fill == .clear, !boxed {
             if b.mediaPlan != nil {
                 if let art = mediaView?.stickerView { pulseBareJump(art) }
             } else {
@@ -3396,7 +3453,7 @@ final class MessageRowView: UIView {
         let dimmer = CAShapeLayer()
         dimmer.path = path
         dimmer.frame = highlight.bounds
-        dimmer.fillColor = (bubbleDark ? UIColor.white : UIColor.black).withAlphaComponent(0.25).cgColor
+        dimmer.fillColor = (bubbleDark ? UIColor.white : UIColor.black).withAlphaComponent(boxed ? 0.12 : 0.25).cgColor
         dimmer.opacity = 0
         highlight.layer.addSublayer(dimmer)
 
@@ -3461,6 +3518,25 @@ final class MessageRowView: UIView {
         }
     }
 
+    /// What a long press lifts of a plain message, in row coordinates: the name line and the message,
+    /// with a little air round them, clear of the photo. Nil = the bubble itself, as ever.
+    var plainLiftRect: CGRect? {
+        guard let m = model, case .bubble(let row) = m.content, row.plain,
+              let p = plan, case .bubble(let b) = p.body else { return nil }
+        // The words' box has its own air; a picture or a card has none.
+        let bare = b.mediaPlan != nil || b.albumPlan != nil || !row.boxless
+        var r = bare ? b.bubble.insetBy(dx: -8, dy: -8) : b.bubble
+        if b.meta != .zero { r = r.union(b.meta.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).insetBy(dx: -10, dy: 0)) }
+        for part in [b.senderName, b.verifiedMark, b.roleChip, b.forwarded].compactMap({ $0 }) {
+            r = r.union(part.insetBy(dx: -10, dy: -6))
+        }
+        for chip in b.reactions { r = r.union(chip) }
+        // Never over the photo beside it: that stays where it is.
+        let left = row.sender?.nameOnly == false ? PlainMetrics.textX - 8 : 4
+        if r.minX < left { r = CGRect(x: left, y: r.minY, width: r.maxX - left, height: r.height) }
+        return r
+    }
+
     func prepareForReuse() {
         // A recycled row's custom emoji stop and give back their slots (owner 2026-11-28).
         emojiGlyphs.reset()
@@ -3479,7 +3555,7 @@ final class MessageRowView: UIView {
         callView?.transform = .identity
         // 2026-10-23: the name, mark, role tag and forwarded line now ride a reply swipe with the
         // bubble, so they are put back too (a recycled row must not start shifted).
-        [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, avatarView].forEach { $0?.transform = .identity }
+        [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, avatarView, plainReplyView].forEach { $0?.transform = .identity }
         forwardFromView?.setPressed(false)
         articleView?.setPressed(false)
         // Owner audit 2026-10-06 chat #78: the reset above covers the box, not its children. A

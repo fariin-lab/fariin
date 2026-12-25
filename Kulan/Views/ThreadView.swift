@@ -4055,6 +4055,13 @@ struct ThreadView: View {
 
     private static let clusterGap: TimeInterval = 300   // 5 min breaks a cluster
 
+    /// This chat draws its messages plain (owner 2026-12-25, `WallpaperStore.isPlain`). Reading
+    /// `version` is what re-runs the body when the style or the wallpaper changes in Settings.
+    private var chatIsPlain: Bool {
+        _ = WallpaperStore.shared.version
+        return WallpaperStore.shared.isPlain(cid)
+    }
+
     // A new cluster starts on a date change, a sender change, or a >5min time gap.
     private func isFirstInCluster(at index: Int) -> Bool {
         let rows = rowGeometry
@@ -4123,7 +4130,8 @@ struct ThreadView: View {
         let items = repo.items
         let channel = conversation?.isChannel == true
         let unreadId = firstUnreadId
-        let key = "\(repo.itemsVersion)|\(items.count)|\(dayTick)|\(channel)|\(unreadId ?? "-")"
+        let plain = chatIsPlain
+        let key = "\(repo.itemsVersion)|\(items.count)|\(dayTick)|\(channel)|\(unreadId ?? "-")|\(plain)"
         if geoCache.key == key { return geoCache.rows }
 
         // owner audit 2026-10-06 chat #48. A row the server has not stamped yet carries THIS phone's
@@ -4174,6 +4182,12 @@ struct ThreadView: View {
             return 0
         }
 
+        // Plain (2026-12-25): anything but words keeps more air inside a run.
+        let isBlock: [Bool] = !plain ? [] : items.indices.map { i in
+            let m = items[i]
+            return mediaKind[i] != 0 || isLoc[i] || m.isAudio || m.viewOnce || m.text.hasPrefix("fariin-")
+        }
+
         let n = items.count
         // joins[i]: row i continues the cluster of row i-1 (same day, same sender, both bubbles,
         // within 5 min). sameDay[i]: row i is on the same day as row i-1.
@@ -4192,14 +4206,22 @@ struct ThreadView: View {
                 // card, with its own share button off its corner, its own views and time, and its own
                 // replies / quotes bar, so two posts 2pt apart stacked those as one block. Each post
                 // gets the full between-messages gap and its own four corners.
+                // ⛔ PLAIN, THEIRS (owner 2026-12-25): the run is a name over a column of words, not
+                // bubbles fused at the corners. It runs for ten minutes, a picture or a file stays in
+                // it, and a reply starts its own, because the reply line sits above the name. Mine
+                // keep their bubbles, so they keep the bubbles' rules.
+                let bare = plain && items[i].authorId != me
+                let newReply = bare && items[i].replyTo.map { !$0.isStatus } == true
+                let runs = when[i].timeIntervalSince(when[i - 1]) <= (bare ? PlainMetrics.runInterval : Self.clusterGap)
+                let apart = newReply || (mediaSplit && !bare)
                 joins[i] = sameDay[i]
+                    && !apart
                     && !channel
                     && items[i - 1].authorId == items[i].authorId
                     && !breaks[i - 1] && !breaks[i]
                     && items[i].id != unreadId
                     && items[i - 1].forwarded == items[i].forwarded
-                    && !mediaSplit
-                    && when[i].timeIntervalSince(when[i - 1]) <= Self.clusterGap
+                    && runs
             }
         }
         var out: [RowGeometry] = []
@@ -4208,6 +4230,14 @@ struct ThreadView: View {
             let showDate = i == 0 || !sameDay[i]
             let first = !joins[i]                       // index 0: joins is false
             let last = i == n - 1 || !joins[i + 1]
+            if plain, !showDate, first || items[i].authorId != me {
+                out.append(RowGeometry(
+                    showDate: false, first: first, last: last,
+                    gap: first ? PlainMetrics.runGap
+                        : isBlock[i] || isBlock[i - 1] ? PlainMetrics.blockGap : PlainMetrics.lineGap,
+                    dateLabel: nil))
+                continue
+            }
             out.append(RowGeometry(
                 showDate: showDate, first: first, last: last,
                 // ⛔ 6, NOT 2, NEXT TO A LOCATION CARD — owner 2026-10-15: "the space between location
@@ -4996,7 +5026,7 @@ struct ThreadView: View {
         // picture would land under bubbles still painting themselves flat, and they would only
         // correct themselves as scrolling recycled them — the "it fixes itself if I leave and come
         // back" report. One bool for the whole chat, not per row.
-        let wallTok = "\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0)"
+        let wallTok = "\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0):\(chatIsPlain)"   // and the message style (2026-12-25)
         // EVERY value rowView reads eagerly must be in this key, or hosted cells keep stale content
         // (the class of bug that produced the frozen bubble corners). Added:
         //   dark          - SwiftUI bubbles baked the palette in, so flipping Dark Mode left received
@@ -5330,6 +5360,7 @@ struct ThreadView: View {
         k += "§"
         add("\(repo.iBlocked)"); add("\(readReceiptsOn)"); add("\(dark)")
         add("\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0)")
+        add(chatIsPlain ? "plain" : "-")   // the message style (2026-12-25)
         add("\(selecting)"); add("\(wasSelecting)")
         add(chatColorSpec?.stored ?? "-"); add(firstUnreadId ?? "-")
         add("\(isGroup)"); add("\(groupMembers.count)")
@@ -5444,7 +5475,8 @@ struct ThreadView: View {
             liveRestrictRequestId: liveRestrictRequestId,
             otherName: isGroup ? "" : personName(otherUid),
             replyCount: replyCountLookup(),   // owner 2026-12-01
-            inReplyThread: inReplyThread)
+            inReplyThread: inReplyThread,
+            plain: chatIsPlain)   // owner 2026-12-25
 
         var out: [String: MessageRowModel] = [:]
         out.reserveCapacity(repo.items.count)
@@ -7200,6 +7232,9 @@ struct ThreadView: View {
                 // The channel's name on its own post does nothing (owner 2026-11-07: first it opened a
                 // blank "User" sheet, then he asked for no page at all).
                 if uid == cid { return }
+                // A plain one-to-one chat shows their photo and name too (2026-12-25): their page,
+                // the same one the header opens.
+                if !isGroup { openInfoPage(); return }
                 tappedMember = GroupInfoView.MemberAction(
                     id: uid, name: personName(uid), isAdmin: conversation?.isAdmin(uid) ?? false)
             },

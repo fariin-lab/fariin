@@ -160,6 +160,7 @@ enum SettingsIndex {
         // ── Appearance ──────────────────────────────────────────────────────────────────────
         let ap = [appearance]
         row("Chat Theme", ap, "chat theme themes colors preview dark light") { AppearanceSettingsView() }
+        row("Message Style", ap, "message style plain bubbles auto no bubbles chat layout") { AppearanceSettingsView() }
         page("Chat Wallpaper", ap, "wallpaper background photo image presets chat background") { ChatWallpaperPage() }
         page("Wallpaper Color", ap + ["Chat Wallpaper"], "wallpaper color colour solid background") { WallpaperColorPage() }
         if BubbleStyles.shown { page("Bubble Styles", ap, "bubble styles cute aesthetic pink lavender peach mint cotton candy heart kawaii glass plus picture anime gen z cute careers sport everyday") { BubbleStylesPage() } }

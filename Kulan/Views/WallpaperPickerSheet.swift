@@ -97,7 +97,7 @@ struct WallpaperPickerSheet: View {
         self.pairPreview = !globalOnly && !sharedGroup && !channel && WallpaperStore.shared.pairApplying(cid) != nil
         self.hadOwnWallpaper = WallpaperStore.shared.hasOwnPick(for: cid)   // not the group's shared copy
         _chatStyleId = AppStorage(wrappedValue: "", BubbleStyles.chatKey(cid))
-        let cur = WallpaperStore.shared.wallpaper(for: cid)
+        let cur = WallpaperStore.shared.chosenWallpaper(for: cid)
         _selected = State(initialValue: cur)
         _original = State(initialValue: cur)
         // The chat's OWN pick, nil = Auto — not the resolved colour, which would turn "following the

@@ -7290,10 +7290,41 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         return holder
     }
 
+    /// A plain message lifts on a card of its own (2026-12-25): bare words over the menu's blurred
+    /// backdrop would have nothing under them. The copy is taken from the row, name line and all.
+    private func plainSource(_ cell: MessageRowCell, rect: CGRect)
+        -> (source: UIView, snapshot: UIView, frame: CGRect)? {
+        let host = cell.liftHost
+        let shown = rect.intersection(host.bounds)
+        guard !shown.isNull, shown.width > 1, shown.height > 1 else { return nil }
+        // A moving sticker keeps moving, as in `bubbleSource`.
+        let sticker = cell.stickerView, live = sticker?.liveCopy()
+        if live != nil { sticker?.isHidden = true }
+        let copy = host.resizableSnapshotView(from: shown, afterScreenUpdates: live != nil, withCapInsets: .zero)
+        if live != nil { sticker?.isHidden = false }
+        guard let copy else { return nil }
+        let card = UIView(frame: CGRect(origin: .zero, size: rect.size))
+        card.isUserInteractionEnabled = false
+        card.backgroundColor = UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1E / 255, alpha: 1) : .white }
+        card.layer.cornerRadius = min(16, rect.height / 2)
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        copy.frame = shown.offsetBy(dx: -rect.minX, dy: -rect.minY)
+        copy.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.addSubview(copy)
+        if let sticker, let live {
+            live.frame = sticker.convert(sticker.bounds, to: host).offsetBy(dx: -rect.minX, dy: -rect.minY)
+            card.addSubview(live)
+        }
+        return (cell.previewBubble, card, host.convert(rect, to: nil))
+    }
+
     private func bubbleSource(at indexPath: IndexPath, id: String)
         -> (source: UIView, snapshot: UIView, frame: CGRect)? {
         guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
         if let native = cell as? MessageRowCell {
+            if let rect = native.plainLiftRect { return plainSource(native, rect: rect) }
             // The lift has to include the reaction badges: they hang 13pt off the bubble's bottom
             // corner, and a snapshot of the bubble's own bounds slices them in half. `liftFrameInWindow`
             // is the bubble unioned with its badges, which is what the SwiftUI path expressed as
@@ -7560,9 +7591,19 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             self.contextMenuVisible = false
         }
         let source = src.source
+        // A plain message's copy is bigger than its box (the name line is on it, 2026-12-25), so it
+        // goes home by the same step from the box that it was lifted with.
+        var step: CGVector?
+        if case .bubble(let b)? = rowModels[id]?.content, b.plain {
+            let box = source.convert(source.bounds, to: nil)
+            step = CGVector(dx: src.frame.minX - box.minX, dy: src.frame.minY - box.minY)
+        }
+        let lifted = src.frame.size
         overlay.liveSourceFrame = { [weak overlay, weak source] in
             guard let overlay, overlay.closedKeyboard, let source, source.window != nil else { return nil }
-            return source.convert(source.bounds, to: nil)
+            let box = source.convert(source.bounds, to: nil)
+            guard let step else { return box }
+            return CGRect(origin: CGPoint(x: box.minX + step.dx, y: box.minY + step.dy), size: lifted)
         }
         overlay.present(in: window, startAtSqueeze: true)
     }

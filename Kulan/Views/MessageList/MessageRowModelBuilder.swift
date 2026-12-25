@@ -116,6 +116,8 @@ struct MessageRowContext {
     var replyCount: (Message) -> Int = { _ in 0 }
     /// This list is the replies screen of one message: no reply counts drawn in it.
     var inReplyThread: Bool = false
+    /// The chat draws its messages plain (owner 2026-12-25, `WallpaperStore.isPlain`).
+    var plain: Bool = false
 }
 
 /// ⚠️ `@MainActor` because it genuinely is main-actor work, not to silence a warning: it reads
@@ -246,7 +248,17 @@ enum MessageRowModelBuilder {
             selectionTint: selectionTint(ctx),
             highlighted: msg.id == ctx.highlightId,
             onWallpaper: ctx.onWallpaper,
-            wallpaperBlur: ctx.wallpaperBlur)
+            wallpaperBlur: ctx.wallpaperBlur,
+            plain: ctx.plain)
+    }
+
+    /// Does this kind lie straight on the page in a plain chat? A poll, a place, a contact, an
+    /// article and a view-once or still-arriving pill are cards with buttons, so they keep a surface.
+    private static func liesOnPage(_ body: BubbleBody) -> Bool {
+        switch body {
+        case .text, .jumbomoji, .tombstone, .media, .album, .file, .voice: return true
+        case .location, .contact, .poll, .pill, .article: return false
+        }
     }
 
     /// A document or song bubble: never part of a run's shared corners.
@@ -337,6 +349,8 @@ enum MessageRowModelBuilder {
         // In a channel nobody's post is "mine" on screen; `authored` still drives its sending state.
         let authored = msg.authorId == ctx.me
         let isMe = authored && !ctx.isChannel
+        // A plain chat (owner 2026-12-25): theirs has no bubble, mine keeps one in a soft tint.
+        let plain = ctx.plain && !isMe, soft = ctx.plain && isMe
         let text = msg.safeText
         // Custom emoji in the words (owner 2026-11-28): 1 to 3 of them and nothing else = jumbo, drawn
         // big without a bubble like jumbomoji. Any other mix stays a text bubble, drawn inline there.
@@ -517,7 +531,8 @@ enum MessageRowModelBuilder {
         let bubbleStyle: BubbleStyle? = {
             // ⛔ 1:1 CHATS ONLY (owner 2026-11-10: "bubble style is only chat user, not groups and
             // channels; groups just use Bubble Color"). A group draws its plain / Bubble Color fill.
-            guard !msg.deleted, !ctx.isChannel, !ctx.isGroup, !ctx.stylesOff, case .text = body else { return nil }
+            // Nor in a plain chat (2026-12-25): theirs has no bubble to style, mine is the soft tint.
+            guard !msg.deleted, !ctx.isChannel, !ctx.isGroup, !ctx.stylesOff, !ctx.plain, case .text = body else { return nil }
             // A free style the message carries wins (the sender chose it for that message); the
             // author's Plus style (owner 2026-11-19, from their profile) draws the rest.
             return BubbleStyles.find(msg.bubbleStyle) ?? ctx.plusStyleFor(msg.authorId)
@@ -535,7 +550,8 @@ enum MessageRowModelBuilder {
             // so it takes its own soft colour there.
             if look.glass && !ctx.onWallpaper { return .solid(look.fill.first ?? 0xF2F2F7) }
             return BubbleStyles.fill(look)
-        } ?? (isMe ? myFill(ctx) : pollCardSolid ? .received : receivedFill(ctx))
+        } ?? (plain ? (liesOnPage(body) ? .clear : .received)
+              : isMe ? myFill(ctx) : pollCardSolid ? .received : receivedFill(ctx))
 
         let tick: BubbleTicks.Kind
         if ctx.isChannel, authored, !msg.deleted, msg.sendState == .sending {
@@ -585,14 +601,22 @@ enum MessageRowModelBuilder {
                 uid: msg.authorId,
                 name: ctx.nameFor(msg.authorId),
                 colorSeed: msg.authorId,
-                showsName: first && !bareMedia,
-                showsAvatar: last,
+                // Plain (2026-12-25): name and photo head the run together, over a picture too.
+                showsName: first && (plain || !bareMedia),
+                showsAvatar: plain ? first : last,
                 startsRun: first,
                 avatarUrl: ctx.avatarFor(msg.authorId),
                 verified: VerificationIndex.of(msg.authorId)?.showsBadge == true,
                 role: ctx.roleFor(msg.authorId),
                 roleColor: ctx.roleColorFor(msg.authorId))
-        } else if ctx.isChannel, let names = collabNames(msg, ctx: ctx), !mediaBody {
+        } else if plain, !ctx.isChannel {
+            // A one-to-one chat: with no bubble, the photo and the name say whose words these are.
+            sender = SenderChrome(
+                uid: msg.authorId, name: ctx.nameFor(msg.authorId), colorSeed: msg.authorId,
+                showsName: first, showsAvatar: first, startsRun: first,
+                avatarUrl: ctx.avatarFor(msg.authorId),
+                verified: VerificationIndex.of(msg.authorId)?.showsBadge == true)
+        } else if ctx.isChannel, let names = collabNames(msg, ctx: ctx), plain || !mediaBody {
             // ⛔ A COLLAB POST NAMES BOTH CHANNELS (owner 2026-12-19): "Kasim & Tech Daily" on top,
             // the original's channel first, the same words in both channels. Not over a picture
             // (owner 2026-11-07): a photo post says it in its signature line instead.
@@ -600,7 +624,9 @@ enum MessageRowModelBuilder {
                 uid: ctx.cid, name: names, colorSeed: ctx.cid,
                 showsName: true, showsAvatar: false, startsRun: true,
                 avatarUrl: nil, verified: false, nameOnly: true)
-        } else if ctx.isChannel, msg.quoteId != nil, !msg.deleted, !ctx.channelTitle.isEmpty, !mediaBody {
+        } else if ctx.isChannel, !ctx.channelTitle.isEmpty,
+                  plain || (msg.quoteId != nil && !msg.deleted && !mediaBody) {
+            // In a plain channel every post is headed by its name, views and time (2026-12-25).
             // Not over a picture, video or album (owner 2026-11-07: the name sat in a band above the photo).
             // ⛔ A QUOTE POST SAYS WHOSE IT IS (owner 2026-11-07, "show my channel name in quote
             // posts"): the channel's name at the top of the bubble, over its words and the quoted
@@ -642,7 +668,9 @@ enum MessageRowModelBuilder {
                     : (gone ? "This message was deleted"
                         : (oldSeal ? "Original message not available" : replyLabel(reply: reply, original: original))),
                 thumb: blocked || gone || oldSeal ? .none : replyThumb(original, ctx: ctx),
-                isStatus: false)
+                isStatus: false,
+                authorUid: reply.authorId,
+                authorPhoto: ctx.avatarFor(reply.authorId))
         }
 
         // A tombstone is a placeholder, never a reactable message. Empty here is STRUCTURAL: every
@@ -659,8 +687,9 @@ enum MessageRowModelBuilder {
             // ⛔ A FILE STANDS ALONE TOO (owner 2026-11-21): a document or song sent after a photo
             // took the photo's run corners (one small corner where they meet), so the two looked
             // glued together. A file bubble always wears its own four round corners.
+            // Plain (2026-12-25): no bubble to join to the next one, so every corner is a full one.
             radii: picture.map { BubbleRadii.uniform($0.cornerRadius) }
-                ?? (isFileBody(body) ? BubbleRadii.uniform(BubbleMetrics.bigCorner) : BubbleRadii.cluster(isMe: isMe, first: first, last: last)),
+                ?? (plain || isFileBody(body) ? BubbleRadii.uniform(BubbleMetrics.bigCorner) : BubbleRadii.cluster(isMe: isMe, first: first, last: last)),
             // ⛔ CLAMPED TO NOW. A pending message carries THIS phone's clock while everything it is
             // compared against carries the server's, and the repository maintains a whole clock-offset
             // median because the two disagree. Ordering already corrects for it; display did not.
@@ -686,7 +715,7 @@ enum MessageRowModelBuilder {
                              // is on its way. A failed send shows none.
                              views: ctx.isChannel && !ctx.notPostedYet && !msg.deleted && msg.sendState != .failed
                                  ? (msg.authorId == ctx.me ? max(msg.views, 1) : msg.views) : nil,
-                             signature: collabSignature(msg, ctx: ctx, media: mediaBody)
+                             signature: collabSignature(msg, ctx: ctx, media: mediaBody && !plain)
                                  ?? (ctx.isChannel && ctx.signPosts && !msg.deleted ? ctx.nameFor(msg.authorId) : nil),
                              // A group message's replies (owner 2026-12-01): the arrow and count.
                              replies: replyCountShown(msg, ctx: ctx),
@@ -718,7 +747,7 @@ enum MessageRowModelBuilder {
             // An article card opens on touch-up and never waits for a second tap (SPEC 4.4.1, R45):
             // its reactions come from the bar and the long press.
             canDoubleTapReact: msg.sendState == nil && !msg.deleted && !msg.isStoryReaction && !isArticleBody(body),
-            textHex: bubbleStyle.map { $0.look(ctx.dark).text },
+            textHex: soft ? SoftTint.ink(dark: ctx.dark) : bubbleStyle.map { $0.look(ctx.dark).text },
             // Decorations: the sender chose them, this is a text bubble, and it is the LAST of its run.
             decor: {
                 // Not on a failed send (the red retry mark sits there), and not over a group's avatar.
@@ -735,7 +764,9 @@ enum MessageRowModelBuilder {
             ink: {
                 guard msg.fx == SendEffect.ink.rawValue, !msg.deleted, case .text = body else { return false }
                 return true
-            }())
+            }(),
+            plain: plain,
+            soft: soft)
     }
 
     /// ⛔ "REPLIES · QUOTES" UNDER A CHANNEL POST (owner 2026-11-06). Shown once the post is out, when
@@ -1386,6 +1417,9 @@ enum MessageRowModelBuilder {
     }
 
     private static func myFill(_ ctx: MessageRowContext) -> BubbleFill {
+        if ctx.plain {
+            return .solid(SoftTint.fill(ctx.chatColor?.colors.first ?? (ctx.dark ? 0x0A84FF : 0x007AFF), dark: ctx.dark))
+        }
         guard let spec = ctx.chatColor else {
             return .solid(ctx.dark ? 0x0A84FF : 0x007AFF)      // Theme.defaultBubble
         }
@@ -1684,12 +1718,14 @@ enum MessageRowModelBuilder {
             missedIncoming: incomingMissed, live: ringing || ongoing, video: video,
             // The call bubble follows the chat colour like every other sent bubble, instead of
             // always being the brand accent.
-            fill: mine ? myFill(ctx) : receivedFill(ctx),
+            fill: mine ? myFill(ctx) : ctx.plain ? .received : receivedFill(ctx),
             rim: !mine && ctx.onWallpaper,
             silenced: silenced,
             // In a group, whose call it was (owner 2026-10-20: "I don't know who is calling").
-            callerName: ctx.isGroup && !mine ? ctx.nameFor(m.callerUid ?? m.authorId) : nil,
-            callerPhoto: ctx.isGroup && !mine ? ctx.avatarFor(m.callerUid ?? m.authorId) : nil)
+            // And in a plain one-to-one chat, where the photo lane is there for every message.
+            callerName: (ctx.isGroup || ctx.plain) && !mine ? ctx.nameFor(m.callerUid ?? m.authorId) : nil,
+            callerPhoto: (ctx.isGroup || ctx.plain) && !mine ? ctx.avatarFor(m.callerUid ?? m.authorId) : nil,
+            plain: ctx.plain)
     }
 
     private static func durationLabel(_ s: Int) -> String {

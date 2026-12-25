@@ -1635,6 +1635,98 @@ struct ActivityView: UIViewControllerRepresentable {
 // Appearance root (user's reference): live preview, quick chat-theme cards, and four
 // doors — Chat Wallpaper / Chat Color / App Icon / Night Mode — each its own page
 // (AppearancePages.swift). Theme cards and the doors apply to ALL chats.
+/// Auto / Plain / Bubbles, each a small picture of a chat drawn that way (owner 2026-12-25).
+struct MessageStylePicker: View {
+    let selected: MessageStyle
+    let choose: (MessageStyle) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach([MessageStyle.auto, .plain, .bubbles], id: \.self) { style in
+                let on = style == selected
+                Button { choose(style) } label: {
+                    VStack(spacing: 8) {
+                        picture(style)
+                            .frame(height: 96)
+                            .frame(maxWidth: .infinity)
+                            .background(Color(.systemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(on ? Color.fariinAction : Color(.separator), lineWidth: on ? 2 : 1))
+                        Text(style.label)
+                            .font(.subheadline.weight(on ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(on ? Color.onFariinAction : Color.primary)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .background(on ? Color.fariinAction : .clear, in: Capsule())
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(style.label)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder private func picture(_ style: MessageStyle) -> some View {
+        switch style {
+        case .plain: plainLines
+        case .bubbles: bubbleShapes
+        case .auto:
+            // Half of each, cut down the middle.
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    bubbleShapes.frame(width: g.size.width, height: g.size.height)
+                    plainLines
+                        .frame(width: g.size.width, height: g.size.height)
+                        .background(Color(.systemBackground))
+                        .mask(alignment: .leading) { Rectangle().frame(width: g.size.width / 2) }
+                    Rectangle().fill(Color(.separator)).frame(width: 1).offset(x: g.size.width / 2)
+                }
+            }
+        }
+    }
+
+    private var plainLines: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            plainRow(.orange, 34, 52)
+            plainRow(.purple, 26, 44)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private func plainRow(_ tint: Color, _ name: CGFloat, _ words: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Circle().fill(tint.opacity(0.8)).frame(width: 14, height: 14)
+            VStack(alignment: .leading, spacing: 4) {
+                Capsule().fill(tint.opacity(0.8)).frame(width: name, height: 5)
+                Capsule().fill(Color(.systemGray3)).frame(width: words, height: 5)
+                Capsule().fill(Color(.systemGray3)).frame(width: words * 0.7, height: 5)
+            }
+        }
+    }
+
+    private var bubbleShapes: some View {
+        VStack(spacing: 7) {
+            bubble(Color(.systemGray5), 50, .leading)
+            bubble(Color.fariinAction, 44, .trailing)
+            bubble(Color(.systemGray5), 36, .leading)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func bubble(_ fill: Color, _ width: CGFloat, _ side: Alignment) -> some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill)
+            .frame(width: width, height: 18)
+            .frame(maxWidth: .infinity, alignment: side)
+    }
+}
+
 struct AppearanceSettingsView: View {
     @AppStorage("appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @AppStorage(BubbleStyles.key) private var bubbleStyleId = ""   // the row's label follows a Save
@@ -1667,6 +1759,17 @@ struct AppearanceSettingsView: View {
                 .listRowInsets(EdgeInsets())
             } header: {
                 Text("Chat Theme")
+            }
+
+            // Message Style (owner 2026-12-25): read through the store, so a tap redraws this page
+            // and every open chat at once.
+            Section {
+                MessageStylePicker(selected: wallStore.messageStyle) { wallStore.setMessageStyle($0) }
+                    .listRowInsets(EdgeInsets())
+            } header: {
+                Text("Message Style")
+            } footer: {
+                Text(wallStore.messageStyle.note)
             }
 
             Section {
