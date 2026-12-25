@@ -1639,22 +1639,37 @@ struct ActivityView: UIViewControllerRepresentable {
 struct MessageStylePicker: View {
     @Namespace private var styleSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
     let selected: MessageStyle
     let choose: (MessageStyle) -> Void
 
+    private static let styles: [MessageStyle] = [.auto, .plain, .bubbles]
+    static let motion = Animation.spring(duration: 0.4, bounce: 0.12)
+    private static let gap: CGFloat = 12
+    private static let pictureHeight: CGFloat = 96
+
+    // One moving stroke survives rapid changes, including Auto resolving to the same layout.
+    static func indicatorFrame(for style: MessageStyle, width: CGFloat, rtl: Bool) -> CGRect {
+        let count = styles.count
+        let position = styles.firstIndex(of: style) ?? 0
+        let index = rtl ? count - 1 - position : position
+        let side = max(0, (width - gap * CGFloat(count - 1)) / CGFloat(count))
+        return CGRect(x: CGFloat(index) * (side + gap), y: 0, width: side, height: pictureHeight)
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            ForEach([MessageStyle.auto, .plain, .bubbles], id: \.self) { style in
+        HStack(alignment: .top, spacing: Self.gap) {
+            ForEach(Self.styles, id: \.self) { style in
                 let on = style == selected
-                Button { choose(style) } label: {
+                Button { if !on { choose(style) } } label: {
                     VStack(spacing: 8) {
                         picture(style)
-                            .frame(height: 96)
-                            .frame(maxWidth: .infinity)
+                            .frame(height: Self.pictureHeight)
+                            .frame(minWidth: 0, maxWidth: .infinity)
                             .background(Color(.systemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(on ? Color.fariinAction : Color(.separator), lineWidth: on ? 2 : 1))
+                                .strokeBorder(Color(.separator), lineWidth: 1))
                         Text(style.label)
                             .font(.subheadline.weight(on ? .semibold : .regular))
                             .lineLimit(1)
@@ -1665,17 +1680,33 @@ struct MessageStylePicker: View {
                                 if on {
                                     Capsule().fill(Color.fariinAction)
                                         .matchedGeometryEffect(id: "style", in: styleSelection)
+                                        .transition(.identity)
                                 }
                             }
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: selected)
                 .accessibilityLabel(style.label)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+        .overlay {
+            GeometryReader { proxy in
+                let rect = Self.indicatorFrame(for: selected, width: proxy.size.width,
+                                               rtl: direction == .rightToLeft)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.fariinAction, lineWidth: 2)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+            }
+            // Coordinates above already account for the surrounding reading direction.
+            .environment(\.layoutDirection, .leftToRight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .animation(reduceMotion ? nil : Self.motion, value: selected)
         .padding(16)
     }
 
@@ -1738,10 +1769,16 @@ struct MessageStylePicker: View {
 struct AppearanceSettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceStyleMotion
 
-    private var styleTransition: AnyTransition {
-        .asymmetric(insertion: .opacity.animation(.easeInOut(duration: 0.4)),
-                    removal: .opacity.animation(.easeOut(duration: 0.15)))
+    private var styleMotion: Animation? {
+        reduceStyleMotion ? nil : MessageStylePicker.motion
     }
+
+    private var styleTransition: AnyTransition {
+        if reduceStyleMotion { return .identity }
+        return .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97)),
+                           removal: .opacity.animation(.easeOut(duration: 0.15)))
+    }
+
     @AppStorage("appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @AppStorage(BubbleStyles.key) private var bubbleStyleId = ""   // the row's label follows a Save
     @Environment(\.colorScheme) private var scheme
@@ -1768,13 +1805,15 @@ struct AppearanceSettingsView: View {
             Section {
                 VStack(spacing: 0) {
                     ZStack {
-                        if previewPlain {
-                            plainPreview.transition(reduceStyleMotion ? .identity : styleTransition)
-                        } else {
-                            preview.transition(reduceStyleMotion ? .identity : styleTransition)
+                        Group {
+                            if previewPlain { plainPreview } else { preview }
                         }
+                        .id(wallStore.messageStyle)
+                        .transition(styleTransition)
                     }
-                    .animation(reduceStyleMotion ? nil : .easeInOut(duration: 0.4), value: previewPlain)
+                    .clipped()
+                    .animation(styleMotion, value: wallStore.messageStyle)
+                    .animation(styleMotion, value: previewPlain)
                     themeCards
                 }
                 .listRowInsets(EdgeInsets())
@@ -1787,7 +1826,7 @@ struct AppearanceSettingsView: View {
             Section {
                 MessageStylePicker(selected: wallStore.messageStyle) { s in
                     guard s != wallStore.messageStyle else { return }
-                    withAnimation(reduceStyleMotion ? nil : .easeInOut(duration: 0.4)) {
+                    withAnimation(styleMotion) {
                         wallStore.setMessageStyle(s)
                     }
                 }
@@ -1796,6 +1835,8 @@ struct AppearanceSettingsView: View {
                 Text("Message Style")
             } footer: {
                 Text(wallStore.messageStyle.note)
+                    .contentTransition(reduceStyleMotion ? .identity : .opacity)
+                    .animation(reduceStyleMotion ? nil : .easeInOut(duration: 0.2), value: wallStore.messageStyle)
             }
 
             Section {

@@ -555,14 +555,24 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
         boxes[k] = nil
         touched[k] = nil
         let url = fileURL(uid: uid, cid: cid)
-        io.async { try? FileManager.default.removeItem(at: url) }
-        // A pre-clear read may have already decoded the old file. Keep any active
-        // callers, but make them join a read ordered after the deletion.
-        if let old = waiting.removeValue(forKey: k), !old.callbacks.isEmpty {
-            let replacement = Read()
-            replacement.callbacks = old.callbacks
-            waiting[k] = replacement
-            startRead(k, uid: uid, cid: cid)
+        // Invalidate a decode already in flight. Opens before the delete finishes
+        // join the clear, so even a failed removal cannot feed old bytes to them.
+        let clear = Read()
+        clear.callbacks = waiting[k]?.callbacks ?? []
+        waiting[k] = clear
+        let gen = generation
+        io.async(qos: .userInitiated) { [weak self] in
+            try? FileManager.default.removeItem(at: url)
+            DispatchQueue.main.async {
+                guard let self, self.generation == gen, self.waiting[k] === clear else { return }
+                self.waiting[k] = nil
+                guard !clear.callbacks.isEmpty else { return }
+                let box = self.boxes[k] ?? self.insert(k, ChannelHistory<Post>(), url)
+                for done in clear.callbacks {
+                    guard self.generation == gen, !box.retired else { break }
+                    done(box)
+                }
+            }
         }
     }
 

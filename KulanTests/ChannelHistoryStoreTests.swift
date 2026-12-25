@@ -415,14 +415,28 @@ final class ChannelHistoryStoreTests: XCTestCase {
         seed.flush()
         let reg = ChannelHistoryRegistry<P>(directory: dir)
         XCTAssertTrue(reg.hasFile(uid: "u", cid: "chan"))
-        let ready = expectation(description: "cleared history")
+        let ready = expectation(description: "callers before and during clear")
+        ready.expectedFulfillmentCount = 2
+        var first: ChannelHistoryBox<P>?
         reg.open(uid: "u", cid: "chan") { box in
             XCTAssertTrue(box.history.posts.isEmpty)
+            first = box
             ready.fulfill()
         }
         reg.forget(uid: "u", cid: "chan")
-        await fulfillment(of: [ready], timeout: 3)
+        reg.open(uid: "u", cid: "chan") { box in
+            XCTAssertTrue(first === box)
+            XCTAssertTrue(box.history.posts.isEmpty)
+            ready.fulfill()
+        }
+        // A second clear must preserve both waiters and invalidate the first completion.
+        reg.forget(uid: "u", cid: "chan")
+        XCTAssertTrue(reg.isReading(uid: "u", cid: "chan"))
+        // Simulator scheduling is variable. The ordering above is forced on the main actor.
+        await fulfillment(of: [ready], timeout: 30)
+        XCTAssertFalse(reg.isReading(uid: "u", cid: "chan"))
         XCTAssertFalse(reg.hasFile(uid: "u", cid: "chan"))
+        XCTAssertTrue(first === reg.memory(uid: "u", cid: "chan"))
     }
 
     @MainActor

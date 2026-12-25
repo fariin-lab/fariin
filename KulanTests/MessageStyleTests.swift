@@ -414,6 +414,22 @@ final class MessageStyleTests: XCTestCase {
         XCTAssertNil(LocalMessageDB.metaUpperBound("🔍"))
     }
 
+    func testStylePickerIndicatorFollowsAllThreeCards() {
+        for width in widths {
+            for rtl in [false, true] {
+                let styles: [MessageStyle] = rtl ? [.bubbles, .plain, .auto] : [.auto, .plain, .bubbles]
+                let frames = styles.map { MessageStylePicker.indicatorFrame(for: $0, width: width, rtl: rtl) }
+                XCTAssertEqual(frames[0].minX, 0, accuracy: 0.01)
+                XCTAssertEqual(frames[1].midX, width / 2, accuracy: 0.01)
+                XCTAssertEqual(frames[2].maxX, width, accuracy: 0.01)
+                for i in 1...2 {
+                    XCTAssertEqual(frames[i].minX - frames[i - 1].maxX, 12, accuracy: 0.01)
+                    XCTAssertEqual(frames[i].width, frames[0].width, accuracy: 0.01)
+                }
+            }
+        }
+    }
+
     func testGlassDoesNotAccumulateOrSurviveReuse() {
         let chip = ReactionChipView(frame: CGRect(x: 0, y: 0, width: 80, height: 30))
         for enabled in [true, true, false, true, false] {

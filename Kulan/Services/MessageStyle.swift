@@ -28,9 +28,9 @@ enum MessageStyle: String, CaseIterable, Identifiable {
     /// The line under the picker.
     var note: String {
         switch self {
-        case .auto: return "Bubbles with wallpaper, Plain without."
-        case .plain: return "Messages from others have no bubble. Wallpapers are hidden while Plain is on."
-        case .bubbles: return "Every message sits in its own bubble."
+        case .auto: return "Bubbles only with wallpaper."
+        case .plain: return "No wallpaper or incoming bubbles."
+        case .bubbles: return "All messages use bubbles."
         }
     }
 }
