@@ -1031,7 +1031,7 @@ final class CMActionsCard: UIView {
     func selectHighlighted(at point: CGPoint) -> Bool {
         defer { clearHighlight() }
         guard let hit = row(at: point) else { return false }
-        guard !hit.action.note else { return }   // a line to read; the menu stays open
+        guard !hit.action.note else { return false }   // a line to read; the menu stays open
         onSelect?(hit.action)
         return true
     }
