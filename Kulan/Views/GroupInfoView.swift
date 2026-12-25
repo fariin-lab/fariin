@@ -646,6 +646,14 @@ struct GroupInfoView: View {
             exitCard
         } else {
             unlockedCards
+            // Keep this below both channel layouts, including the optional media tabs.
+            if isChannel, let line = createdLine {
+                Text(line)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+            }
         }
     }
 
@@ -733,7 +741,7 @@ struct GroupInfoView: View {
     }
 
     /// The follower's More menu (owner 2026-12-19): Add / Remove from News, Report Channel, Leave
-    /// Channel, and when the channel was made. Same actions and confirmations as the card it replaced.
+    /// Channel. Same actions and confirmations as the card it replaced.
     @ViewBuilder private var followerMoreItems: some View {
         if NewsFeature.isOn, conv?.isPublic == true, !followingNow {
             Section {
@@ -757,9 +765,6 @@ struct GroupInfoView: View {
             Section {
                 Button(role: .destructive) { reportChannel() } label: { Label("Report Channel", systemImage: ReportIcon.symbol) }
             }
-        }
-        if let line = createdLine {
-            Section { Text(line.replacingOccurrences(of: "\n", with: " ")) }
         }
     }
 
@@ -863,7 +868,7 @@ struct GroupInfoView: View {
         if ProfileTabsGate.isOn { profileTabs }
     }
 
-    /// The tabbed shared content, last on the page (owner 2026-12-08, @nan only: `ProfileTabsSection`).
+    /// The tabbed shared content, after the cards (owner 2026-12-08, @nan only: `ProfileTabsSection`).
     private var profileTabs: some View {
         ProfileTabsSection(cid: cid, seedMedia: media, cardColor: cardColor,
                            onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
@@ -1282,8 +1287,8 @@ struct GroupInfoView: View {
         menuGroupItems
         menuMediaItems
         if ProfileTabsGate.isOn, iAmOwner { menuOwnerItems }
-        // When it was made, and by whom (owner 2026-12-19: moved off the page into More).
-        if let line = createdLine {
+        // Groups still show creation details in More. Channels have a page footer.
+        if !isChannel, let line = createdLine {
             Section { Text(line.replacingOccurrences(of: "\n", with: " ")) }
         }
     }
@@ -1447,8 +1452,6 @@ struct GroupInfoView: View {
                 .padding(.top, 10)
             }
             }
-            // "Created by … / Created …" lives at the foot of the More menu now (owner 2026-12-19:
-            // "remove that, it is using more space").
         }
     }
 
@@ -1458,7 +1461,7 @@ struct GroupInfoView: View {
         t.userInterfaceStyle == .dark ? .systemRed : UIColor(red: 0.80, green: 0.12, blue: 0.22, alpha: 1)
     })
 
-    /// "Created by Adnan." / "Created yesterday at 3:54 AM." under the red rows, when known.
+    /// "Created by Adnan." / "Created yesterday at 3:54 AM." when known.
     private var createdLine: String? {
         guard let c = conv else { return nil }
         var parts: [String] = []
