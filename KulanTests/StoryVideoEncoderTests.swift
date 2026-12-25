@@ -32,6 +32,9 @@ final class StoryVideoEncoderTests: XCTestCase {
         let o = try XCTUnwrap(out, "StoryVideoEncoder.encode returned nil")
         let info = try await Self.inspect(try Data(contentsOf: o.url))
         note("direct " + info.description)
+        XCTAssertEqual(info.size.width, 720, accuracy: 2)
+        XCTAssertEqual(info.size.height, 1280, accuracy: 2)
+        XCTAssertEqual(info.primaries, AVVideoColorPrimaries_ITU_R_709_2)
         XCTAssertGreaterThan(info.fps, 55)
         XCTAssertTrue(info.hasAudio)
     }
@@ -42,8 +45,9 @@ final class StoryVideoEncoderTests: XCTestCase {
         let p = try unwrap(await VideoTranscoder.prepare(src, maxSeconds: 90, storyBackdrop: true))
         let info = try await Self.inspect(p.data)
         note(info.description)
-        XCTAssertEqual(info.size.width, 720, accuracy: 2)
-        XCTAssertEqual(info.size.height, 1280, accuracy: 2)
+        // prepareStory keeps full HD when the source short edge is at least 1000.
+        XCTAssertEqual(info.size.width, 1080, accuracy: 2)
+        XCTAssertEqual(info.size.height, 1920, accuracy: 2)
         XCTAssertGreaterThan(info.fps, 55, "60 fps source must stay 60 fps")
         XCTAssertEqual(info.duration, 3, accuracy: 0.15)
         XCTAssertTrue(info.hasAudio, "audio must be kept")
@@ -195,6 +199,13 @@ final class StoryVideoEncoderTests: XCTestCase {
         let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
+            // An unedited story can copy samples. Give the input a known tag
+            // so the existing colour assertion checks that path as well.
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 20_000_000]])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,

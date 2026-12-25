@@ -780,15 +780,17 @@ enum ArticleLinks {
         let rest = url[r.upperBound...]
         switch scheme {
         case "http", "https":
-            guard let comps = URLComponents(string: url), comps.user == nil, comps.password == nil,
-                  let host = comps.host, host.contains("."), host.utf8.count <= 253,
+            // URLComponents.host decodes IDNs on recent systems. Check ASCII
+            // rules against the serialized authority that clean() will send.
+            guard rest.hasPrefix("//"), let comps = URLComponents(string: url),
+                  comps.user == nil, comps.password == nil, comps.host?.isEmpty == false else { return false }
+            let authority = rest.dropFirst(2).prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+            let host = String(authority.prefix { $0 != ":" })
+            guard !authority.contains("@"), host.contains("."), host.utf8.count <= 253,
                   host.range(of: "^[A-Za-z0-9.-]+$", options: .regularExpression) != nil,
                   !host.hasPrefix("."), !host.hasSuffix("."), !host.contains("..") else { return false }
             if let port = comps.port, port != 80, port != 443 { return false }
-            // The authority must not hide a user part URLComponents did not report.
-            let afterSlashes = rest.hasPrefix("//") ? rest.dropFirst(2) : rest
-            let authority = afterSlashes.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
-            return !authority.contains("@")
+            return true
         case "mailto":
             return url.filter { $0 == "@" }.count == 1 && !rest.isEmpty
         case "tel":

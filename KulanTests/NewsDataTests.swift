@@ -291,7 +291,11 @@ final class NewsDataTests: XCTestCase {
         XCTAssertFalse(out.failed)
         XCTAssertFalse(out.capped)
         XCTAssertEqual(out.posts.map(\.pos.mid), ["c1", "keep"])
-        XCTAssertEqual(f.calls["busy"], 9)
+        // Each request includes the boundary millisecond to preserve tied
+        // posts. Five rows then nine batches of four new rows take us to
+        // "keep". A last read sees just the boundary and proves exhaustion.
+        XCTAssertEqual(f.calls["busy"], 11)
+        XCTAssertFalse(out.moreRemain)
     }
 
     func testFilteredRunStopsAtTheReadBudget() async {
